@@ -58,7 +58,7 @@
     <a-entity light="type: directional; color: #fff4d6; intensity: 1.0" position="90 100 -120"></a-entity>
 
     <!-- Player rig: spawns in front of the lobby tree -->
-    <a-entity id="rig" position="0 0 8" gorilla-move>
+    <a-entity id="rig" position="0 0 8" gorilla-move monkey-arms>
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
       <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0"></a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #ff7a3d"></a-entity>
@@ -351,19 +351,29 @@
        Lights up yellow while you hold GRIP or TRIGGER.
     ------------------------------------------------------------------ */
     AFRAME.registerComponent('gorilla-hand', {
-      schema: { color: { type: 'color', default: '#ff7a3d' } },
+      schema: { color: { type: 'color', default: '#956044' } },
       init: function () {
         const T = AFRAME.THREE;
         const self = this;
         this.base = new T.Color(this.data.color);
         this.mat = new T.MeshLambertMaterial({ color: this.base.clone(), flatShading: true });
         const group = new T.Group();
-        const palm = new T.Mesh(new T.IcosahedronGeometry(0.065, 1), this.mat);
-        const arm = new T.Mesh(new T.CylinderGeometry(0.022, 0.03, 0.32, 6), this.mat);
-        arm.rotation.x = Math.PI / 2;   // lay the cylinder along the controller's z-axis
-        arm.position.z = 0.19;          // behind the palm, toward the wrist
+
+        // A rounded cartoon palm with four short, chunky fingers and a thumb.
+        const palm = new T.Mesh(new T.SphereGeometry(0.085, 10, 8), this.mat);
+        palm.scale.set(1.0, 0.78, 1.12);
         group.add(palm);
-        group.add(arm);
+        for (let i = 0; i < 4; i++) {
+          const finger = new T.Mesh(new T.SphereGeometry(0.034, 8, 6), this.mat);
+          finger.scale.set(0.82, 0.82, 1.45);
+          finger.position.set((i - 1.5) * 0.039, -0.006, -0.091);
+          group.add(finger);
+        }
+        const thumb = new T.Mesh(new T.SphereGeometry(0.039, 8, 6), this.mat);
+        thumb.scale.set(1.0, 0.9, 1.35);
+        thumb.position.set(this.el.id === 'leftHand' ? 0.078 : -0.078, -0.012, -0.018);
+        thumb.rotation.y = this.el.id === 'leftHand' ? -0.55 : 0.55;
+        group.add(thumb);
         this.el.setObject3D('hand', group);
 
         this.pressed = 0;
@@ -374,6 +384,50 @@
         };
         ['gripdown', 'triggerdown'].forEach(function (e) { self.el.addEventListener(e, on); });
         ['gripup', 'triggerup'].forEach(function (e) { self.el.addEventListener(e, off); });
+      }
+    });
+
+    /* ------------------------------------------------------------------
+       monkey-arms: slim cartoon arms that connect the player's shoulders
+       to the tracked Quest controllers. They follow the controllers every frame.
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('monkey-arms', {
+      init: function () {
+        const T = AFRAME.THREE;
+        this.leftHand = this.el.querySelector('#leftHand');
+        this.rightHand = this.el.querySelector('#rightHand');
+        this.localHand = new T.Vector3();
+        this.up = new T.Vector3(0, 1, 0);
+        this.direction = new T.Vector3();
+        this.mid = new T.Vector3();
+        this.arms = [];
+        const fur = new T.MeshLambertMaterial({ color: '#956044', flatShading: true });
+        const makeArm = (side) => {
+          const mesh = new T.Mesh(new T.CylinderGeometry(0.052, 0.075, 1, 9), fur);
+          mesh.frustumCulled = false;
+          this.el.object3D.add(mesh);
+          this.arms.push({ mesh: mesh, side: side });
+        };
+        makeArm(-1);
+        makeArm(1);
+      },
+      tick: function () {
+        if (!this.leftHand || !this.rightHand) return;
+        const rig = this.el.object3D;
+        rig.updateWorldMatrix(true, false);
+        this.arms.forEach((arm) => {
+          const hand = arm.side < 0 ? this.leftHand : this.rightHand;
+          hand.object3D.updateWorldMatrix(true, false);
+          hand.object3D.getWorldPosition(this.localHand);
+          rig.worldToLocal(this.localHand);
+          const shoulder = new AFRAME.THREE.Vector3(arm.side * 0.235, 1.00, 0.015);
+          this.direction.copy(this.localHand).sub(shoulder);
+          const length = Math.max(0.12, this.direction.length());
+          this.mid.copy(shoulder).add(this.localHand).multiplyScalar(0.5);
+          arm.mesh.position.copy(this.mid);
+          arm.mesh.quaternion.setFromUnitVectors(this.up, this.direction.normalize());
+          arm.mesh.scale.set(1, length, 1);
+        });
       }
     });
 
