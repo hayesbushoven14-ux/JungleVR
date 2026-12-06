@@ -397,14 +397,24 @@
         ];
         const self = this;
         const begin = function () {
-          if (self.started) return;
-          self.started = true;
-          if (self.welcomePrompt) self.welcomePrompt.setAttribute('visible', false);
+          self.startGame();
         };
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', begin);
         });
+      },
+
+      startGame: function () {
+        if (this.started) return;
+        this.started = true;
+        // Begin slightly above the floor so gravity visibly settles the player.
+        // The rig's floor clamp stops the fall at the terrain height.
+        this.el.object3D.position.y = Math.max(this.el.object3D.position.y, 3.5);
+        this.velocity.set(0, 0, 0);
+        this.previousHands.left = null;
+        this.previousHands.right = null;
+        if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
       },
 
       handTouchesWorld: function (handWorld) {
@@ -532,7 +542,18 @@
           status.textContent = 'Could not start VR: ' + (err && err.message ? err.message : err);
         });
       });
-      scene.addEventListener('enter-vr', function () { overlay.classList.add('hidden'); });
+      scene.addEventListener('enter-vr', function () {
+        overlay.classList.add('hidden');
+        const rig = document.querySelector('#rig');
+        if (rig && rig.components['gorilla-move']) rig.components['gorilla-move'].startGame();
+      });
+      // Also let Enter start the fall in the desktop preview.
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+          const rig = document.querySelector('#rig');
+          if (rig && rig.components['gorilla-move']) rig.components['gorilla-move'].startGame();
+        }
+      });
       scene.addEventListener('exit-vr', function () { overlay.classList.remove('hidden'); setup(); });
 
       if (scene.hasLoaded) setup(); else scene.addEventListener('loaded', setup);
