@@ -405,13 +405,15 @@
         });
       },
 
-      startGame: function () {
-        if (this.started) return;
+      startGame: function (forceRestart) {
+        // On entering VR, always restart the fall. A controller trigger may
+        // already have started the lobby state before the VR session begins.
+        if (this.started && !forceRestart) return;
         this.started = true;
-        // Begin slightly above the floor so gravity visibly settles the player.
-        // The rig's floor clamp stops the fall at the terrain height.
-        this.el.object3D.position.y = Math.max(this.el.object3D.position.y, 3.5);
-        this.velocity.set(0, 0, 0);
+        // Lift the player rig above the flat lobby floor, then let tick()'s
+        // gravity bring it down. The floor clamp below stops at ground level.
+        this.el.object3D.position.y = 3.0;
+        this.velocity.set(0, -0.5, 0);
         this.previousHands.left = null;
         this.previousHands.right = null;
         if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
@@ -545,7 +547,7 @@
       scene.addEventListener('enter-vr', function () {
         overlay.classList.add('hidden');
         const rig = document.querySelector('#rig');
-        if (rig && rig.components['gorilla-move']) rig.components['gorilla-move'].startGame();
+        if (rig && rig.components['gorilla-move']) rig.components['gorilla-move'].startGame(true);
       });
       // Also let Enter start the fall in the desktop preview.
       document.addEventListener('keydown', function (event) {
