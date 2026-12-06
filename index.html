@@ -140,6 +140,9 @@
         const T = AFRAME.THREE;
         const root = this.el.object3D;
         this.collisionMeshes = [];
+        this.interactionMeshes = [];
+        this.computerInput = '';
+        this.computerScreenTexture = null;
         const rng = mulberry32(20261206);
         const pick = (arr) => arr[Math.floor(rng() * arr.length)];
         const dummy = new T.Object3D();
@@ -362,6 +365,14 @@
         liftButton.position.set(1.13, 1.58, LOBBY.z - 0.25);
         root.add(liftButton);
         this.elevatorButtonPosition = new T.Vector3(1.13, 1.58, LOBBY.z - 0.25);
+        liftButton.userData.jvAction = 'elevator-up';
+        this.interactionMeshes.push(liftButton);
+        // Physical CALL button on the treehouse landing beside the elevator entrance.
+        const callBase = new T.Mesh(new T.BoxGeometry(0.62,0.78,0.18), metal);
+        callBase.position.set(1.95, PY+1.05, -6.85); root.add(callBase);
+        const callButton = new T.Mesh(new T.CylinderGeometry(0.19,0.19,0.12,16), new T.MeshStandardMaterial({color:'#ffcf55',emissive:'#684b12'}));
+        callButton.position.set(1.95, PY+1.08, -6.72); callButton.rotation.x=Math.PI/2; root.add(callButton);
+        callButton.userData.jvAction='elevator-call'; this.interactionMeshes.push(callButton);
 
         // Plank details across the floor.
         for (let i = -4; i <= 4; i++) {
@@ -411,9 +422,34 @@
         const screen = new T.Mesh(new T.PlaneGeometry(1.76, 1.08), screenMat);
         screen.position.set(0, PY + 2.27, -17.155);
         root.add(screen);
-        const keyboard = new T.Mesh(new T.BoxGeometry(1.35, 0.08, 0.42), metal);
+        const keyboard = new T.Group();
         keyboard.position.set(0, PY + 1.55, -16.55);
         root.add(keyboard);
+        const keyBed = new T.Mesh(new T.BoxGeometry(1.72, 0.075, 0.62), metal);
+        keyboard.add(keyBed);
+        this.keyboardKeys = [];
+        const keyRows = [['1','2','3','4','5','6','7','8','9','0'], ['Q','W','E','R','T','Y','U','I','O','P'], ['A','S','D','F','G','H','J','K','L'], ['Z','X','C','V','B','N','M','DEL']];
+        const keyMat = new T.MeshStandardMaterial({color:'#d6e6d9', roughness:0.7});
+        keyRows.forEach((row, ri) => row.forEach((label, ci) => {
+          const key = new T.Mesh(new T.BoxGeometry(0.135, 0.075, 0.105), keyMat.clone());
+          const rowWidth = row.length * 0.15;
+          key.position.set(-rowWidth/2 + ci*0.15 + 0.075, 0.075, -0.22 + ri*0.145);
+          key.userData.jvAction = label === 'DEL' ? 'computer-delete' : 'computer-key:' + label;
+          key.userData.restY = key.position.y;
+          keyboard.add(key); this.interactionMeshes.push(key); this.keyboardKeys.push(key);
+          const cap = new T.Mesh(new T.BoxGeometry(0.105, 0.008, 0.075), new T.MeshStandardMaterial({color:'#315d43'}));
+          cap.position.y = 0.04; key.add(cap);
+        }));
+        const enterKey = new T.Mesh(new T.BoxGeometry(0.29,0.075,0.105), new T.MeshStandardMaterial({color:'#7cff9b'}));
+        enterKey.position.set(0.57,0.075,0.36); enterKey.userData.jvAction='computer-create'; enterKey.userData.restY=0.075;
+        keyboard.add(enterKey); this.interactionMeshes.push(enterKey); this.keyboardKeys.push(enterKey);
+        const screenCanvas = document.createElement('canvas'); screenCanvas.width=512; screenCanvas.height=256;
+        const sc = screenCanvas.getContext('2d'); sc.fillStyle='#103d2b'; sc.fillRect(0,0,512,256);
+        sc.fillStyle='#baffc9'; sc.font='bold 32px Arial'; sc.textAlign='center'; sc.fillText('JUNGLEVR COMPUTER',256,60);
+        sc.font='26px Arial'; sc.fillStyle='#ffffff'; sc.fillText('ROOM CODE: ------',256,135);
+        sc.font='20px Arial'; sc.fillStyle='#9cffb5'; sc.fillText('Use the 3D keyboard',256,195);
+        const screenTexture = new T.CanvasTexture(screenCanvas); this.computerScreenTexture=screenTexture;
+        this.computerScreenCanvas=screenCanvas; this.computerScreenContext=sc;
 
         // Computer title and instructions are readable in-headset.
         const label = new T.Mesh(new T.PlaneGeometry(1.72, 0.88),
@@ -435,6 +471,7 @@
         const display = new T.Mesh(new T.PlaneGeometry(1.72, 0.88),
           new T.MeshBasicMaterial({ map: tex }));
         display.position.set(0, PY + 2.27, -17.145);
+        display.material.map = this.computerScreenTexture; display.material.needsUpdate=true;
         root.add(display);
 
         // Decorative steps/ramp up to the treehouse platform.
@@ -490,6 +527,15 @@
           attr.needsUpdate = true;
         }
       }
+      ,
+      updateComputerScreen: function () {
+        if (!this.computerScreenContext || !this.computerScreenTexture) return;
+        const c=this.computerScreenContext; c.fillStyle='#103d2b'; c.fillRect(0,0,512,256);
+        c.textAlign='center'; c.fillStyle='#baffc9'; c.font='bold 32px Arial'; c.fillText('JUNGLEVR COMPUTER',256,60);
+        c.fillStyle='#ffffff'; c.font='bold 38px Arial'; c.fillText(this.computerInput || 'ROOM CODE: ------',256,140);
+        c.fillStyle='#9cffb5'; c.font='20px Arial'; c.fillText('Press ENTER to continue',256,205);
+        this.computerScreenTexture.needsUpdate=true;
+      }
     });
 
     /* ------------------------------------------------------------------
@@ -522,14 +568,17 @@
         group.add(thumb);
         this.el.setObject3D('hand', group);
 
-        this.pressed = 0;
-        const on = function () { self.pressed++; self.mat.color.set('#ffe14d'); };
-        const off = function () {
-          self.pressed = Math.max(0, self.pressed - 1);
-          if (self.pressed === 0) self.mat.color.copy(self.base);
+        this.fingers = group.children.slice(1,5);
+        this.triggerPressed = false; this.gripPressed = false;
+        const updateHand = function () {
+          const curl = self.triggerPressed ? 0.052 : (self.gripPressed ? 0.025 : 0);
+          self.fingers.forEach((finger, i) => { finger.position.z = -0.091 + curl; finger.position.y = -0.006 - (self.triggerPressed ? 0.018 : 0); });
+          self.mat.color.set(self.triggerPressed ? '#ffe14d' : (self.gripPressed ? '#d9b56a' : self.base));
         };
-        ['gripdown', 'triggerdown'].forEach(function (e) { self.el.addEventListener(e, on); });
-        ['gripup', 'triggerup'].forEach(function (e) { self.el.addEventListener(e, off); });
+        self.el.addEventListener('triggerdown', function(){ self.triggerPressed=true; updateHand(); });
+        self.el.addEventListener('triggerup', function(){ self.triggerPressed=false; updateHand(); });
+        self.el.addEventListener('gripdown', function(){ self.gripPressed=true; updateHand(); });
+        self.el.addEventListener('gripup', function(){ self.gripPressed=false; updateHand(); });
       }
     });
 
@@ -613,14 +662,14 @@
         this.code = '';
         this.visible = false;
         this.group = new T.Group();
-        this.group.position.set(0, 0, -1.65);
+        this.group.position.set(0, 0, -1.25);
         this.group.visible = false;
         this.el.querySelector('#head').object3D.add(this.group);
         this.targets = [];
         this.raycaster = new T.Raycaster();
         this.origin = new T.Vector3();
         this.direction = new T.Vector3();
-        this.message = 'Choose CREATE or type a code to JOIN';
+        this.message = 'AIM A CONTROLLER AT A KEY AND PULL TRIGGER';
         this.elevatorMode = false;
         this.build();
         this.group.visible = false;
@@ -682,7 +731,7 @@
       build: function () {
         const T = AFRAME.THREE;
         const bg = new T.Mesh(
-          new T.PlaneGeometry(1.35, 1.25),
+          new T.PlaneGeometry(1.55, 1.38),
           new T.MeshBasicMaterial({ color: 0x103d2b, transparent: true, opacity: 0.97, side: T.DoubleSide })
         );
         bg.position.z = -0.01;
@@ -698,14 +747,14 @@
         keys.forEach((key, i) => {
           const col = i % 3, row = Math.floor(i / 3);
           const action = key === 'CREATE' ? 'create' : (key === 'DEL' ? 'delete' : 'key:' + key);
-          const b = this.makeLabel(key, 0.34, 0.13,
+          const b = this.makeLabel(key, 0.40, 0.16,
             key === 'CREATE' ? '#7cff9b' : '#28684a',
             key === 'CREATE' ? '#08281c' : '#ffffff', action);
-          b.position.set((col - 1) * 0.39, -0.12 - row * 0.17, 0.03);
+          b.position.set((col - 1) * 0.45, -0.12 - row * 0.19, 0.03);
         });
-        const join = this.makeLabel('JOIN', 0.5, 0.14, '#7cff9b', '#08281c', 'join');
+        const join = this.makeLabel('JOIN', 0.56, 0.16, '#7cff9b', '#08281c', 'join');
         join.position.set(0.37, -0.49, 0.03);
-        const close = this.makeLabel('CLOSE', 0.5, 0.14, '#684326', '#ffffff', 'close');
+        const close = this.makeLabel('CLOSE', 0.56, 0.16, '#684326', '#ffffff', 'close');
         close.position.set(-0.37, -0.49, 0.03);
         this.updateLabels();
       },
@@ -737,10 +786,19 @@
       close: function () { this.visible = false; this.group.visible = false; },
       handleTrigger: function (hand) {
         if (!this.visible) return;
+        hand.object3D.updateWorldMatrix(true, false);
         hand.object3D.getWorldPosition(this.origin);
         hand.object3D.getWorldDirection(this.direction);
+        // Controller forward can be reported with either local Z convention
+        // across WebXR runtimes. Test both directions and use the first hit.
+        let hits = [];
         this.raycaster.set(this.origin, this.direction);
-        const hits = this.raycaster.intersectObjects(this.targets, false);
+        hits = this.raycaster.intersectObjects(this.targets, false);
+        if (!hits.length) {
+          this.direction.negate();
+          this.raycaster.set(this.origin, this.direction);
+          hits = this.raycaster.intersectObjects(this.targets, false);
+        }
         if (!hits.length) return;
         const action = hits[0].object.userData.uiAction;
         if (action && action.indexOf('key:') === 0) {
@@ -795,50 +853,43 @@
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', function () {
-            // Resolve the world component at trigger time so this still works
-            // if A-Frame initialized the player before the jungle geometry.
             const worldEntity = document.querySelector('[jungle-world]');
             const world = worldEntity && worldEntity.components['jungle-world'];
-            self.worldComponent = world || self.worldComponent;
-            const playerPos = self.el.object3D.position;
-            const rigInsideLift = Math.hypot(playerPos.x, playerPos.z + 12) < 2.0 && playerPos.y < 2.5;
-            const atLiftLanding = Math.hypot(playerPos.x, playerPos.z + 6.8) < 2.0 && playerPos.y > 5.4 && playerPos.y < 8.5;
-            if (self.started && atLiftLanding && !self.elevatorRideInProgress) {
-              self.elevatorRideInProgress = true;
-              self.velocity.set(0,0,0);
-              self.el.object3D.position.set(0,1.0,-12);
-              self.previousHands.left = null; self.previousHands.right = null;
-              if (world && world.elevatorDoor) world.elevatorDoor.rotation.y = 0;
-              setTimeout(() => { self.elevatorRideInProgress = false; }, 500);
-              return;
-            }
-            // The side-mounted green button is the elevator control. To avoid
-            // fragile controller-position tracking on different Quest versions,
-            // any trigger press while inside the cabin activates that button.
-            if (self.started && rigInsideLift && !self.elevatorRideInProgress) {
-              self.elevatorRideInProgress = true;
-              if (world && world.elevatorDoor) world.elevatorDoor.rotation.y = -1.45;
-              self.velocity.set(0, 0, 0);
-              // Give the plain door a moment to swing open before moving up.
-              setTimeout(function () {
-                self.el.object3D.position.set(0, 6.25, -6.8);
-                self.velocity.set(0, 0, 0);
-                self.previousHands.left = null;
-                self.previousHands.right = null;
-                self.elevatorRideInProgress = false;
-                if (self.welcomePrompt) self.welcomePrompt.setAttribute('visible', false);
-              }, 450);
-              return;
-            }
             const rigPos = self.el.object3D.position;
-            const nearComputer = Math.hypot(rigPos.x, rigPos.z + 17.0) < 3.2 &&
-              rigPos.y > 5.0 && rigPos.y < 9.5;
-            if (nearComputer) {
-              const rig = document.querySelector('#rig');
-              const ui = rig && rig.components['vr-lobby-ui'];
-              if (ui) ui.open();
-            } else {
-              begin();
+            if (!self.started) { self.startGame(); return; }
+            if (!world || !world.interactionMeshes) return;
+            hand.object3D.updateWorldMatrix(true, false);
+            const origin = new T.Vector3(); hand.object3D.getWorldPosition(origin);
+            const direction = new T.Vector3(0,0,-1).applyQuaternion(hand.object3D.getWorldQuaternion(new T.Quaternion())).normalize();
+            const ray = new T.Raycaster(origin, direction, 0, 2.0);
+            const hits = ray.intersectObjects(world.interactionMeshes, false);
+            if (!hits.length) return;
+            const target = hits[0].object, action = target.userData.jvAction;
+            if (!action) return;
+            target.position.y = (target.userData.restY === undefined ? target.position.y : target.userData.restY) - 0.025;
+            setTimeout(() => { if (target.userData.restY !== undefined) target.position.y=target.userData.restY; }, 110);
+            if (action.startsWith('computer-key:')) {
+              world.computerInput = (world.computerInput + action.split(':')[1]).slice(-10);
+              world.updateComputerScreen();
+            } else if (action === 'computer-delete') {
+              world.computerInput = world.computerInput.slice(0,-1); world.updateComputerScreen();
+            } else if (action === 'computer-create') {
+              const ui = self.el.components['vr-lobby-ui'];
+              if (ui) { ui.open(); ui.code = world.computerInput || ''; ui.message = 'CODE READY - USE PANEL TO SHARE'; ui.updateLabels(); }
+            } else if (action === 'elevator-up') {
+              const inCabin = Math.hypot(rigPos.x, rigPos.z + 12) < 2.0 && rigPos.y < 2.5;
+              if (inCabin && !self.elevatorRideInProgress) {
+                self.elevatorRideInProgress=true; self.velocity.set(0,0,0);
+                if (world.elevatorDoor) world.elevatorDoor.rotation.y=-1.45;
+                setTimeout(() => { self.el.object3D.position.set(0,6.25,-6.8); self.velocity.set(0,0,0); self.previousHands.left=null; self.previousHands.right=null; self.elevatorRideInProgress=false; },450);
+              }
+            } else if (action === 'elevator-call') {
+              const onLanding = rigPos.y > 5.3 && Math.hypot(rigPos.x,rigPos.z+6.8)<4.2;
+              if (onLanding && !self.elevatorRideInProgress) {
+                self.elevatorRideInProgress=true; self.velocity.set(0,0,0);
+                if (world.elevatorDoor) world.elevatorDoor.rotation.y=0;
+                setTimeout(() => { self.el.object3D.position.set(0,1.0,-12); self.velocity.set(0,0,0); self.previousHands.left=null; self.previousHands.right=null; self.elevatorRideInProgress=false; },450);
+              }
             }
           });
         });
