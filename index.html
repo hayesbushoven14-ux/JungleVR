@@ -334,6 +334,11 @@
         const liftHeader = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 0.22), darkWood);
         liftHeader.position.set(0, 3.45, LOBBY.z - 1.28);
         root.add(liftHeader);
+        // Solid roof over the elevator cabin.
+        const liftRoof = new T.Mesh(new T.BoxGeometry(2.8, 0.18, 2.8), darkWood);
+        liftRoof.position.set(0, 3.52, LOBBY.z);
+        root.add(liftRoof);
+        this.collisionMeshes.push(liftRoof);
 
         // A plain wooden exit door: no labels, handles, or controls on its face.
         // It swings aside when the elevator button is pressed.
@@ -771,6 +776,7 @@
         this.previousHands = { left: null, right: null };
         this.jumpCooldown = 0;
         this.started = false;
+        this.elevatorRideInProgress = false;
         this.leftHand = this.el.querySelector('#leftHand');
         this.rightHand = this.el.querySelector('#rightHand');
         this.welcomePrompt = document.querySelector('#welcomePrompt');
@@ -796,24 +802,25 @@
             const worldEntity = document.querySelector('[jungle-world]');
             const world = worldEntity && worldEntity.components['jungle-world'];
             self.worldComponent = world || self.worldComponent;
-            const buttonPos = world && world.elevatorButtonPosition;
-            if (buttonPos) {
-              const handPos = new AFRAME.THREE.Vector3();
-              hand.object3D.updateWorldMatrix(true, false);
-              hand.object3D.getWorldPosition(handPos);
-              const rigInsideLift = Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
-                self.el.object3D.position.y < 2.5;
-              if (rigInsideLift && handPos.distanceTo(buttonPos) < 1.15) {
-                // Swing the plain door out of the way, then carry the player to the deck.
-                if (world.elevatorDoor) world.elevatorDoor.rotation.y = -1.45;
+            const rigInsideLift = Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
+              self.el.object3D.position.y < 2.5;
+            // The side-mounted green button is the elevator control. To avoid
+            // fragile controller-position tracking on different Quest versions,
+            // any trigger press while inside the cabin activates that button.
+            if (self.started && rigInsideLift && !self.elevatorRideInProgress) {
+              self.elevatorRideInProgress = true;
+              if (world && world.elevatorDoor) world.elevatorDoor.rotation.y = -1.45;
+              self.velocity.set(0, 0, 0);
+              // Give the plain door a moment to swing open before moving up.
+              setTimeout(function () {
                 self.el.object3D.position.set(0, 6.25, -6.8);
                 self.velocity.set(0, 0, 0);
-                self.started = true;
                 self.previousHands.left = null;
                 self.previousHands.right = null;
+                self.elevatorRideInProgress = false;
                 if (self.welcomePrompt) self.welcomePrompt.setAttribute('visible', false);
-                return;
-              }
+              }, 450);
+              return;
             }
             const rigPos = self.el.object3D.position;
             const nearComputer = Math.hypot(rigPos.x, rigPos.z + 17.0) < 3.2 &&
@@ -844,7 +851,8 @@
         // already have started the lobby state before the VR session begins.
         if (this.started && !forceRestart) return;
         this.started = true;
-        // Stay inside the elevator until the OPEN button is pressed.
+        this.elevatorRideInProgress = false;
+        // Stay inside the elevator until the side button is pressed.
         const rigPosition = this.el.object3D.position;
         rigPosition.set(0, 1.0, -12);
         this.velocity.set(0, 0, 0);
