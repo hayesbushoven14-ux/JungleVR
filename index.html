@@ -397,26 +397,14 @@
         ];
         const self = this;
         const begin = function () {
-          self.startGame();
+          if (self.started) return;
+          self.started = true;
+          if (self.welcomePrompt) self.welcomePrompt.setAttribute('visible', false);
         };
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', begin);
         });
-      },
-
-      startGame: function (forceRestart) {
-        // On entering VR, always restart the fall. A controller trigger may
-        // already have started the lobby state before the VR session begins.
-        if (this.started && !forceRestart) return;
-        this.started = true;
-        // Lift the player rig above the flat lobby floor, then let tick()'s
-        // gravity bring it down. The floor clamp below stops at ground level.
-        this.el.object3D.position.y = 3.0;
-        this.velocity.set(0, -0.5, 0);
-        this.previousHands.left = null;
-        this.previousHands.right = null;
-        if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
       },
 
       handTouchesWorld: function (handWorld) {
@@ -544,18 +532,7 @@
           status.textContent = 'Could not start VR: ' + (err && err.message ? err.message : err);
         });
       });
-      scene.addEventListener('enter-vr', function () {
-        overlay.classList.add('hidden');
-        const rig = document.querySelector('#rig');
-        if (rig && rig.components['gorilla-move']) rig.components['gorilla-move'].startGame(true);
-      });
-      // Also let Enter start the fall in the desktop preview.
-      document.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter') {
-          const rig = document.querySelector('#rig');
-          if (rig && rig.components['gorilla-move']) rig.components['gorilla-move'].startGame();
-        }
-      });
+      scene.addEventListener('enter-vr', function () { overlay.classList.add('hidden'); });
       scene.addEventListener('exit-vr', function () { overlay.classList.remove('hidden'); setup(); });
 
       if (scene.hasLoaded) setup(); else scene.addEventListener('loaded', setup);
