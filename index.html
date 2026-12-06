@@ -778,12 +778,17 @@
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', function () {
-            const world = self.worldComponent;
+            // Resolve the world component at trigger time so this still works
+            // if A-Frame initialized the player before the jungle geometry.
+            const worldEntity = document.querySelector('[jungle-world]');
+            const world = worldEntity && worldEntity.components['jungle-world'];
+            self.worldComponent = world || self.worldComponent;
             const buttonPos = world && world.elevatorButtonPosition;
             if (buttonPos) {
               const handPos = new AFRAME.THREE.Vector3();
+              hand.object3D.updateWorldMatrix(true, false);
               hand.object3D.getWorldPosition(handPos);
-              if (handPos.distanceTo(buttonPos) < 0.48 &&
+              if (handPos.distanceTo(buttonPos) < 0.78 &&
                   Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
                   self.el.object3D.position.y < 2.5) {
                 self.el.object3D.position.set(0, 6.25, -6.8);
@@ -810,7 +815,11 @@
       },
 
       floorHeightAt: function (x, z) {
-        // Treehouse deck top is y=6.25; elsewhere use the natural jungle terrain.
+        // The elevator shaft passes through the deck. Treat its cabin floor
+        // as the ground here, rather than snapping the player up to the deck.
+        const inElevatorShaft = Math.hypot(x, z + 12) < 1.65;
+        if (inElevatorShaft) return 0.29;
+        // Treehouse deck top is y=6.25; elsewhere use natural jungle terrain.
         const onDeck = Math.hypot(x, z + 12) <= 5.65;
         return onDeck ? 6.25 : heightAt(x, z);
       },
