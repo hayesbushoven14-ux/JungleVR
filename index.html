@@ -310,7 +310,6 @@
         const platform = new T.Mesh(new T.CylinderGeometry(6, 6, 0.5, 10), wood);
         platform.position.set(LOBBY.x, PY, LOBBY.z);
         root.add(platform);
-        this.collisionMeshes.push(platform);
 
         // Central elevator cabin inside the lobby tree, with an open front.
         const liftFloor = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 2.8), darkWood);
@@ -342,7 +341,6 @@
         const liftRoof = new T.Mesh(new T.BoxGeometry(2.8, 0.18, 2.8), darkWood);
         liftRoof.position.set(0, 3.52, LOBBY.z);
         root.add(liftRoof);
-        this.collisionMeshes.push(liftRoof);
 
         // A plain wooden exit door: no labels, handles, or controls on its face.
         // It swings aside when the elevator button is pressed.
@@ -354,17 +352,19 @@
         doorPivot.add(liftDoor);
         this.elevatorDoor = doorPivot;
         this.elevatorDoorLeaf = liftDoor;
+        // Start with the cabin entrance clear so the player is never trapped.
+        doorPivot.rotation.y = -1.45;
 
         // Put the only control on the inside of the right-hand wall.
-        const liftButtonBase = new T.Mesh(new T.BoxGeometry(0.16, 0.72, 0.62), metal);
-        liftButtonBase.position.set(1.245, 1.55, LOBBY.z - 0.25);
+        const liftButtonBase = new T.Mesh(new T.BoxGeometry(0.72, 0.72, 0.12), metal);
+        liftButtonBase.position.set(0, 1.55, LOBBY.z - 1.18);
         root.add(liftButtonBase);
-        const liftButton = new T.Mesh(new T.CylinderGeometry(0.19, 0.19, 0.14, 16),
+        const liftButton = new T.Mesh(new T.CylinderGeometry(0.23, 0.23, 0.14, 20),
           new T.MeshStandardMaterial({ color: '#7cff9b', emissive: '#1c6b3d' }));
-        liftButton.rotation.z = Math.PI / 2;
-        liftButton.position.set(1.13, 1.58, LOBBY.z - 0.25);
+        liftButton.rotation.x = Math.PI / 2;
+        liftButton.position.set(0, 1.58, LOBBY.z - 1.12);
         root.add(liftButton);
-        this.elevatorButtonPosition = new T.Vector3(1.13, 1.58, LOBBY.z - 0.25);
+        this.elevatorButtonPosition = liftButton.position.clone();
         liftButton.userData.jvAction = 'elevator-up';
         this.interactionMeshes.push(liftButton);
         // Physical CALL button on the treehouse landing beside the elevator entrance.
@@ -388,13 +388,12 @@
           const post = new T.Mesh(new T.BoxGeometry(0.22, 1.3, 0.22), darkWood);
           post.position.set(LOBBY.x + Math.cos(a) * 5.7, PY + 0.9, LOBBY.z + Math.sin(a) * 5.7);
           root.add(post);
-          this.collisionMeshes.push(post);
+          /* railing posts are visual only; do not snag locomotion hands */
         }
         const rail = new T.Mesh(new T.CylinderGeometry(0.13, 0.13, 10.8, 6), wood);
         rail.rotation.z = Math.PI / 2;
         rail.position.set(0, PY + 1.5, LOBBY.z);
         root.add(rail);
-        this.collisionMeshes.push(rail);
 
         // Roof supports and a cozy roof.
         for (let i = 0; i < 4; i++) {
@@ -437,12 +436,20 @@
           key.userData.jvAction = label === 'DEL' ? 'computer-delete' : 'computer-key:' + label;
           key.userData.restY = key.position.y;
           keyboard.add(key); this.interactionMeshes.push(key); this.keyboardKeys.push(key);
-          const cap = new T.Mesh(new T.BoxGeometry(0.105, 0.008, 0.075), new T.MeshStandardMaterial({color:'#315d43'}));
-          cap.position.y = 0.04; key.add(cap);
+          const capCanvas=document.createElement('canvas'); capCanvas.width=128; capCanvas.height=128;
+          const capCtx=capCanvas.getContext('2d'); capCtx.fillStyle='#315d43'; capCtx.fillRect(0,0,128,128);
+          capCtx.fillStyle='#ffffff'; capCtx.font='bold 76px Arial'; capCtx.textAlign='center'; capCtx.textBaseline='middle'; capCtx.fillText(label,64,66);
+          const capTex=new T.CanvasTexture(capCanvas);
+          const cap = new T.Mesh(new T.PlaneGeometry(0.105,0.075), new T.MeshBasicMaterial({map:capTex, side:T.DoubleSide}));
+          cap.rotation.x=-Math.PI/2; cap.position.y=0.041; key.add(cap);
         }));
         const enterKey = new T.Mesh(new T.BoxGeometry(0.29,0.075,0.105), new T.MeshStandardMaterial({color:'#7cff9b'}));
         enterKey.position.set(0.57,0.075,0.36); enterKey.userData.jvAction='computer-create'; enterKey.userData.restY=0.075;
         keyboard.add(enterKey); this.interactionMeshes.push(enterKey); this.keyboardKeys.push(enterKey);
+        const enterCanvas=document.createElement('canvas'); enterCanvas.width=128; enterCanvas.height=128;
+        const ec=enterCanvas.getContext('2d'); ec.fillStyle='#176b3d'; ec.fillRect(0,0,128,128); ec.fillStyle='white'; ec.font='bold 34px Arial'; ec.textAlign='center'; ec.textBaseline='middle'; ec.fillText('ENTER',64,64);
+        const enterCap=new T.Mesh(new T.PlaneGeometry(0.25,0.075),new T.MeshBasicMaterial({map:new T.CanvasTexture(enterCanvas),side:T.DoubleSide}));
+        enterCap.rotation.x=-Math.PI/2; enterCap.position.y=0.041; enterKey.add(enterCap);
         const screenCanvas = document.createElement('canvas'); screenCanvas.width=512; screenCanvas.height=256;
         const sc = screenCanvas.getContext('2d'); sc.fillStyle='#103d2b'; sc.fillRect(0,0,512,256);
         sc.fillStyle='#baffc9'; sc.font='bold 32px Arial'; sc.textAlign='center'; sc.fillText('JUNGLEVR COMPUTER',256,60);
@@ -843,7 +850,7 @@
         this.worldComponent = worldEntity && worldEntity.components['jungle-world'];
         this.raycaster = new T.Raycaster();
         this.raycaster.near = 0;
-        this.raycaster.far = this.data.handReach + 0.08;
+        this.raycaster.far = Math.min(this.data.handReach + 0.08, 0.62);
         this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
         this.collisionFrame = 0;
         const self = this;
@@ -863,8 +870,20 @@
             const direction = new T.Vector3(0,0,-1).applyQuaternion(hand.object3D.getWorldQuaternion(new T.Quaternion())).normalize();
             const ray = new T.Raycaster(origin, direction, 0, 2.0);
             const hits = ray.intersectObjects(world.interactionMeshes, false);
-            if (!hits.length) return;
-            const target = hits[0].object, action = target.userData.jvAction;
+            // VR controller rays can miss tiny keycaps. A close physical press is
+            // also accepted, using world-space distance to the actual key/button.
+            let target = hits.length ? hits[0].object : null;
+            let bestDistance = 0.34;
+            for (const candidate of world.interactionMeshes) {
+              if (!candidate.userData.jvAction) continue;
+              candidate.updateWorldMatrix(true, false);
+              const center = new T.Vector3(); candidate.getWorldPosition(center);
+              const distance = center.distanceTo(origin);
+              const limit = candidate.userData.jvAction.startsWith('computer-key:') || candidate.userData.jvAction.startsWith('computer-') ? 0.24 : 0.48;
+              if (distance < Math.min(bestDistance, limit)) { bestDistance = distance; target = candidate; }
+            }
+            if (!target) return;
+            const action = target.userData.jvAction;
             if (!action) return;
             target.position.y = (target.userData.restY === undefined ? target.position.y : target.userData.restY) - 0.025;
             setTimeout(() => { if (target.userData.restY !== undefined) target.position.y=target.userData.restY; }, 110);
@@ -887,7 +906,7 @@
               const onLanding = rigPos.y > 5.3 && Math.hypot(rigPos.x,rigPos.z+6.8)<4.2;
               if (onLanding && !self.elevatorRideInProgress) {
                 self.elevatorRideInProgress=true; self.velocity.set(0,0,0);
-                if (world.elevatorDoor) world.elevatorDoor.rotation.y=0;
+                if (world.elevatorDoor) world.elevatorDoor.rotation.y=-1.45;
                 setTimeout(() => { self.el.object3D.position.set(0,1.0,-12); self.velocity.set(0,0,0); self.previousHands.left=null; self.previousHands.right=null; self.elevatorRideInProgress=false; },450);
               }
             }
