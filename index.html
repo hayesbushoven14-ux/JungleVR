@@ -347,9 +347,9 @@
         this.mat = new T.MeshLambertMaterial({ color: this.base.clone(), flatShading: true });
         const group = new T.Group();
         const palm = new T.Mesh(new T.IcosahedronGeometry(0.065, 1), this.mat);
-        const arm = new T.Mesh(new T.CylinderGeometry(0.022, 0.03, 0.22, 6), this.mat);
+        const arm = new T.Mesh(new T.CylinderGeometry(0.022, 0.03, 0.32, 6), this.mat);
         arm.rotation.x = Math.PI / 2;   // lay the cylinder along the controller's z-axis
-        arm.position.z = 0.14;          // behind the palm, toward the wrist
+        arm.position.z = 0.19;          // behind the palm, toward the wrist
         group.add(palm);
         group.add(arm);
         this.el.setObject3D('hand', group);
@@ -374,7 +374,7 @@
       schema: {
         pushStrength: { default: 1.0 },
         maxSpeed: { default: 7.0 },
-        handReach: { default: 0.55 },
+        handReach: { default: 0.75 },
         jumpSpeed: { default: 4.8 }
       },
 
@@ -467,7 +467,7 @@
           // Ground contact is checked directly as well as by raycasting.
           // The larger tolerance makes floor pushes practical with Quest controllers.
           const floorY = (typeof heightAt === 'function') ? heightAt(worldNow.x, worldNow.z) : 0;
-          const touchingGround = worldNow.y <= floorY + 0.55;
+          const touchingGround = worldNow.y <= floorY + 0.85;
           const touchingSurface = this.handTouchesWorld(worldNow);
           const touching = touchingGround || touchingSurface;
           handPlanted[name] = touching;
