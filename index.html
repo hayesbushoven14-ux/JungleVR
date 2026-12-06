@@ -64,6 +64,8 @@
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #ff7a3d"></a-entity>
       <a-entity id="rightHand" oculus-touch-controls="hand: right; model: false" gorilla-hand="color: #ff7a3d"></a-entity>
 
+      <!-- Avatar visuals turn with the headset yaw, without rotating the camera or tracked controllers. -->
+      <a-entity id="avatarYaw" position="0 0 0">
       <!-- JungleVR's original monkey avatar: cute and playful, with balanced proportions and no tail. -->
       <a-entity id="monkeyBody" position="0 0 0">
         <!-- Slim, softly rounded torso -->
@@ -74,6 +76,7 @@
         <a-sphere position="0.245 1.00 0.015" radius="0.13" scale="0.9 1.15 0.9" color="#956044" roughness="1"></a-sphere>
 
         <!-- Head and feet are intentionally hidden in first-person VR to keep the view clear and focus on hand movement. -->
+      </a-entity>
       </a-entity>
     </a-entity>
 
@@ -401,6 +404,8 @@
         const T = AFRAME.THREE;
         this.leftHand = this.el.querySelector('#leftHand');
         this.rightHand = this.el.querySelector('#rightHand');
+        this.head = this.el.querySelector('#head');
+        this.avatarYaw = this.el.querySelector('#avatarYaw');
         this.localHand = new T.Vector3();
         this.up = new T.Vector3(0, 1, 0);
         this.direction = new T.Vector3();
@@ -410,7 +415,8 @@
         const makeArm = (side) => {
           const mesh = new T.Mesh(new T.CylinderGeometry(0.052, 0.075, 1, 9), fur);
           mesh.frustumCulled = false;
-          this.el.object3D.add(mesh);
+          const visualRoot = this.avatarYaw ? this.avatarYaw.object3D : this.el.object3D;
+          visualRoot.add(mesh);
           this.arms.push({ mesh: mesh, side: side });
         };
         makeArm(-1);
@@ -419,12 +425,18 @@
       tick: function () {
         if (!this.leftHand || !this.rightHand) return;
         const rig = this.el.object3D;
+        const visualRoot = this.avatarYaw ? this.avatarYaw.object3D : rig;
+        // Follow only the headset's horizontal turn. Keep the camera and controller tracking untouched.
+        if (this.head && this.avatarYaw) {
+          this.avatarYaw.object3D.rotation.y = this.head.object3D.rotation.y;
+        }
         rig.updateWorldMatrix(true, false);
+        visualRoot.updateWorldMatrix(true, false);
         this.arms.forEach((arm) => {
           const hand = arm.side < 0 ? this.leftHand : this.rightHand;
           hand.object3D.updateWorldMatrix(true, false);
           hand.object3D.getWorldPosition(this.localHand);
-          rig.worldToLocal(this.localHand);
+          visualRoot.worldToLocal(this.localHand);
           const shoulder = new AFRAME.THREE.Vector3(arm.side * 0.235, 1.00, 0.015);
           this.direction.copy(this.localHand).sub(shoulder);
           const length = Math.max(0.12, this.direction.length());
