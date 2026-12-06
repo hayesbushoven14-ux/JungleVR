@@ -88,7 +88,7 @@
     <a-entity light="type: directional; color: #ffe8bd; intensity: 0.85" position="90 100 -120"></a-entity>
 
     <!-- Player rig: starts on the treehouse lobby deck -->
-    <a-entity id="rig" position="0 6.25 -12" gorilla-move monkey-arms vr-lobby-ui>
+    <a-entity id="rig" position="0 6.25 -12" gorilla-move gorilla-turn monkey-arms>
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
       <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0"></a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #956044"></a-entity>
@@ -97,6 +97,9 @@
       <!-- First-person mode: no visible torso, head, or feet. The tracked hands
            and animated arms emerge from just below the player's view. -->
     </a-entity>
+
+    <!-- The treehouse computer: touch the keys with your hands (built by the gt-computer component) -->
+    <a-entity id="computer" gt-computer position="0 6.25 -15.4"></a-entity>
 
     <!-- Welcome prompt: pull either trigger to begin -->
     <a-entity id="welcomePrompt" position="0 2.2 4.5">
@@ -107,6 +110,49 @@
   </a-scene>
 
   <script>
+    /* ------------------------------------------------------------------
+       JungleProfile: your name, fur color and turning style.
+       Saved in this browser (localStorage) and shared with the computer,
+       your hands/arms and the network code.
+    ------------------------------------------------------------------ */
+    window.JungleProfile = (function () {
+      const KEY = 'jvr-profile-v1';
+      const P = { name: 'MONKEY' + (100 + Math.floor(Math.random() * 900)), r: 5, g: 3, b: 2,
+                  turn: 'SNAP', turnSpeed: 5, hex: '#8e5539' };
+      function hex() {
+        return '#' + [P.r, P.g, P.b].map(function (v) {
+          return Math.round(v / 9 * 255).toString(16).padStart(2, '0');
+        }).join('');
+      }
+      function clean(patch) {
+        if (typeof patch.name === 'string') {
+          const n = patch.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+          if (n) P.name = n;
+        }
+        ['r', 'g', 'b'].forEach(function (k) {
+          if (patch[k] !== undefined) { const v = Math.round(Number(patch[k])); if (v >= 0 && v <= 9) P[k] = v; }
+        });
+        if (['SNAP', 'SMOOTH', 'NONE'].indexOf(patch.turn) >= 0) P.turn = patch.turn;
+        if (patch.turnSpeed !== undefined) {
+          const v = Math.round(Number(patch.turnSpeed)); if (v >= 1 && v <= 9) P.turnSpeed = v;
+        }
+        P.hex = hex();
+      }
+      try {
+        const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+        if (saved && typeof saved === 'object') clean(saved);
+      } catch (e) { /* storage can be blocked - that is fine */ }
+      P.hex = hex();
+      P.set = function (patch) {
+        clean(patch);
+        try {
+          localStorage.setItem(KEY, JSON.stringify({ name: P.name, r: P.r, g: P.g, b: P.b, turn: P.turn, turnSpeed: P.turnSpeed }));
+        } catch (e) { /* ignore */ }
+        window.dispatchEvent(new CustomEvent('jvr-profile'));
+      };
+      return P;
+    })();
+
     /* ------------------------------------------------------------------
        Small helpers
     ------------------------------------------------------------------ */
@@ -140,9 +186,6 @@
         const T = AFRAME.THREE;
         const root = this.el.object3D;
         this.collisionMeshes = [];
-        this.interactionMeshes = [];
-        this.computerInput = '';
-        this.computerScreenTexture = null;
         const rng = mulberry32(20261206);
         const pick = (arr) => arr[Math.floor(rng() * arr.length)];
         const dummy = new T.Object3D();
@@ -349,93 +392,7 @@
         roof.position.set(LOBBY.x, PY + 4.95, LOBBY.z);
         root.add(roof);
 
-        // A chunky wooden computer desk faces the spawn point.
-        const desk = new T.Mesh(new T.BoxGeometry(3.8, 0.28, 1.25), darkWood);
-        desk.position.set(0, PY + 1.35, -17.0);
-        root.add(desk);
-        for (const x of [-1.55, 1.55]) {
-          const leg = new T.Mesh(new T.BoxGeometry(0.18, 1.35, 0.18), wood);
-          leg.position.set(x, PY + 0.65, -17.0);
-          root.add(leg);
-        }
-        const monitor = new T.Mesh(new T.BoxGeometry(2.0, 1.35, 0.16), metal);
-        monitor.position.set(0, PY + 2.25, -17.25);
-        root.add(monitor);
-        const screen = new T.Mesh(new T.PlaneGeometry(1.76, 1.08), screenMat);
-        screen.position.set(0, PY + 2.27, -17.155);
-        root.add(screen);
-        const keyboard = new T.Group();
-        keyboard.position.set(0, PY + 1.55, -16.55);
-        root.add(keyboard);
-        const keyBed = new T.Mesh(new T.BoxGeometry(1.72, 0.075, 0.62), metal);
-        keyboard.add(keyBed);
-        this.keyboardKeys = [];
-        const keyRows = [['1','2','3','4','5','6','7','8','9','0'], ['Q','W','E','R','T','Y','U','I','O','P'], ['A','S','D','F','G','H','J','K','L'], ['Z','X','C','V','B','N','M','DEL']];
-        const keyMat = new T.MeshStandardMaterial({color:'#d6e6d9', roughness:0.7});
-        keyRows.forEach((row, ri) => row.forEach((label, ci) => {
-          const key = new T.Mesh(new T.BoxGeometry(0.135, 0.075, 0.105), keyMat.clone());
-          const rowWidth = row.length * 0.15;
-          key.position.set(-rowWidth/2 + ci*0.15 + 0.075, 0.075, -0.22 + ri*0.145);
-          key.userData.jvAction = label === 'DEL' ? 'computer-delete' : 'computer-key:' + label;
-          key.userData.restY = key.position.y;
-          keyboard.add(key); this.interactionMeshes.push(key); this.keyboardKeys.push(key);
-          const capCanvas=document.createElement('canvas'); capCanvas.width=128; capCanvas.height=128;
-          const capCtx=capCanvas.getContext('2d'); capCtx.fillStyle='#315d43'; capCtx.fillRect(0,0,128,128);
-          capCtx.fillStyle='#ffffff'; capCtx.font='bold 76px Arial'; capCtx.textAlign='center'; capCtx.textBaseline='middle'; capCtx.fillText(label,64,66);
-          const capTex=new T.CanvasTexture(capCanvas);
-          const cap = new T.Mesh(new T.PlaneGeometry(0.105,0.075), new T.MeshBasicMaterial({map:capTex, side:T.DoubleSide}));
-          cap.rotation.x=-Math.PI/2; cap.position.y=0.041; key.add(cap);
-        }));
-        const enterKey = new T.Mesh(new T.BoxGeometry(0.29,0.075,0.105), new T.MeshStandardMaterial({color:'#7cff9b'}));
-        enterKey.position.set(0.57,0.075,0.36); enterKey.userData.jvAction='computer-create'; enterKey.userData.restY=0.075;
-        keyboard.add(enterKey); this.interactionMeshes.push(enterKey); this.keyboardKeys.push(enterKey);
-        const enterCanvas=document.createElement('canvas'); enterCanvas.width=128; enterCanvas.height=128;
-        const ec=enterCanvas.getContext('2d'); ec.fillStyle='#176b3d'; ec.fillRect(0,0,128,128); ec.fillStyle='white'; ec.font='bold 34px Arial'; ec.textAlign='center'; ec.textBaseline='middle'; ec.fillText('ENTER',64,64);
-        const enterCap=new T.Mesh(new T.PlaneGeometry(0.25,0.075),new T.MeshBasicMaterial({map:new T.CanvasTexture(enterCanvas),side:T.DoubleSide}));
-        enterCap.rotation.x=-Math.PI/2; enterCap.position.y=0.041; enterKey.add(enterCap);
-        // Separate physical CREATE and JOIN buttons; both are trigger-pressable.
-        const addActionKey = (label, action, x, z, color) => {
-          const key = new T.Mesh(new T.BoxGeometry(0.42,0.075,0.12), new T.MeshStandardMaterial({color}));
-          key.position.set(x,0.075,z); key.userData.jvAction=action; key.userData.restY=0.075;
-          keyboard.add(key); this.interactionMeshes.push(key); this.keyboardKeys.push(key);
-          const cv=document.createElement('canvas'); cv.width=256; cv.height=128;
-          const cx=cv.getContext('2d'); cx.fillStyle='#174b31'; cx.fillRect(0,0,256,128);
-          cx.fillStyle='#fff'; cx.font='bold 38px Arial'; cx.textAlign='center'; cx.textBaseline='middle'; cx.fillText(label,128,66);
-          const face=new T.Mesh(new T.PlaneGeometry(0.38,0.09),new T.MeshBasicMaterial({map:new T.CanvasTexture(cv),side:T.DoubleSide}));
-          face.rotation.x=-Math.PI/2; face.position.y=0.041; key.add(face);
-        };
-        addActionKey('CREATE','computer-create',-0.43,0.36,'#7cff9b');
-        addActionKey('JOIN','computer-join',0.05,0.36,'#62c8ff');
-        const screenCanvas = document.createElement('canvas'); screenCanvas.width=512; screenCanvas.height=256;
-        const sc = screenCanvas.getContext('2d'); sc.fillStyle='#103d2b'; sc.fillRect(0,0,512,256);
-        sc.fillStyle='#baffc9'; sc.font='bold 32px Arial'; sc.textAlign='center'; sc.fillText('JUNGLEVR COMPUTER',256,60);
-        sc.font='26px Arial'; sc.fillStyle='#ffffff'; sc.fillText('ROOM CODE: ------',256,135);
-        sc.font='20px Arial'; sc.fillStyle='#9cffb5'; sc.fillText('Use the 3D keyboard',256,195);
-        const screenTexture = new T.CanvasTexture(screenCanvas); this.computerScreenTexture=screenTexture;
-        this.computerScreenCanvas=screenCanvas; this.computerScreenContext=sc;
-
-        // Computer title and instructions are readable in-headset.
-        const label = new T.Mesh(new T.PlaneGeometry(1.72, 0.88),
-          new T.MeshBasicMaterial({ color: 0x103d2b }));
-        label.position.set(0, PY + 2.27, -17.14);
-        label.scale.set(0.94, 0.9, 1);
-        root.add(label);
-        const titleCanvas = document.createElement('canvas');
-        titleCanvas.width = 512; titleCanvas.height = 256;
-        const ctx = titleCanvas.getContext('2d');
-        ctx.fillStyle = '#103d2b'; ctx.fillRect(0, 0, 512, 256);
-        ctx.fillStyle = '#9cffb5'; ctx.textAlign = 'center';
-        ctx.font = 'bold 46px Arial'; ctx.fillText('JUNGLEVR', 256, 82);
-        ctx.font = 'bold 28px Arial'; ctx.fillStyle = '#ffffff';
-        ctx.fillText('LOBBY COMPUTER', 256, 132);
-        ctx.font = '22px Arial'; ctx.fillStyle = '#baffc9';
-        ctx.fillText('Press TRIGGER nearby to open', 256, 185);
-        const tex = new T.CanvasTexture(titleCanvas);
-        const display = new T.Mesh(new T.PlaneGeometry(1.72, 0.88),
-          new T.MeshBasicMaterial({ map: tex }));
-        display.position.set(0, PY + 2.27, -17.145);
-        display.material.map = this.computerScreenTexture; display.material.needsUpdate=true;
-        root.add(display);
+        // (The lobby computer is now its own component: gt-computer, further down.)
 
         // Decorative steps/ramp up to the treehouse platform.
         for (let i = 0; i < 6; i++) {
@@ -490,16 +447,7 @@
           attr.needsUpdate = true;
         }
       }
-      ,
-      updateComputerScreen: function () {
-        if (!this.computerScreenContext || !this.computerScreenTexture) return;
-        const c=this.computerScreenContext; c.fillStyle='#103d2b'; c.fillRect(0,0,512,256);
-        c.textAlign='center'; c.fillStyle='#baffc9'; c.font='bold 30px Arial'; c.fillText('JUNGLEVR ROOM COMPUTER',256,48);
-        c.fillStyle='#9cffb5'; c.font='20px Arial'; c.fillText('TYPE A CUSTOM ROOM CODE',256,91);
-        c.fillStyle='#ffffff'; c.font='bold 42px monospace'; c.fillText(this.computerInput || '________',256,151);
-        c.fillStyle='#9cffb5'; c.font='18px Arial'; c.fillText('CREATE = HOST   |   JOIN = ENTER',256,207);
-        this.computerScreenTexture.needsUpdate=true;
-      }
+
     });
 
     /* ------------------------------------------------------------------
@@ -539,11 +487,17 @@
           self.fingers.forEach((finger, i) => { finger.position.z = -0.091 + curl; finger.position.y = -0.006 - (self.triggerPressed ? 0.018 : 0); });
           self.mat.color.set(self.triggerPressed ? '#ffe14d' : (self.gripPressed ? '#d9b56a' : self.base));
         };
+        this.updateHand = updateHand;
+        const applyProfile = function () { self.base.set(window.JungleProfile.hex); updateHand(); };
+        this.applyProfile = applyProfile;
+        window.addEventListener('jvr-profile', applyProfile);
+        applyProfile();
         self.el.addEventListener('triggerdown', function(){ self.triggerPressed=true; updateHand(); });
         self.el.addEventListener('triggerup', function(){ self.triggerPressed=false; updateHand(); });
         self.el.addEventListener('gripdown', function(){ self.gripPressed=true; updateHand(); });
         self.el.addEventListener('gripup', function(){ self.gripPressed=false; updateHand(); });
-      }
+      },
+      remove: function () { window.removeEventListener('jvr-profile', this.applyProfile); }
     });
 
     /* ------------------------------------------------------------------
@@ -578,7 +532,12 @@
         };
         makeArm(-1);
         makeArm(1);
+        this.fur = fur;
+        this.applyProfile = () => { fur.color.set(window.JungleProfile.hex); };
+        window.addEventListener('jvr-profile', this.applyProfile);
+        this.applyProfile();
       },
+      remove: function () { window.removeEventListener('jvr-profile', this.applyProfile); },
       tick: function () {
         if (!this.leftHand || !this.rightHand) return;
         const rig = this.el.object3D;
@@ -616,136 +575,6 @@
        opposite direction of the hand movement. No thumbstick locomotion.
     ------------------------------------------------------------------ */
 
-    /* ------------------------------------------------------------------
-       vr-lobby-ui: a world-space panel attached to the headset camera.
-       Controller trigger raycasts operate its buttons while in VR.
-    ------------------------------------------------------------------ */
-    AFRAME.registerComponent('vr-lobby-ui', {
-      init: function () {
-        const T = AFRAME.THREE;
-        this.code = '';
-        this.visible = false;
-        this.group = new T.Group();
-        this.group.position.set(0, 0, -1.25);
-        this.group.visible = false;
-        this.el.querySelector('#head').object3D.add(this.group);
-        this.targets = [];
-        this.raycaster = new T.Raycaster();
-        this.origin = new T.Vector3();
-        this.direction = new T.Vector3();
-        this.message = 'AIM A CONTROLLER AT A KEY AND PULL TRIGGER';
-        this.build();
-        this.group.visible = false;
-        const self = this;
-        ['#leftHand', '#rightHand'].forEach(function (selector) {
-          const hand = self.el.querySelector(selector);
-          if (!hand) return;
-          hand.addEventListener('triggerdown', function () { self.handleTrigger(hand); });
-        });
-      },
-      makeLabel: function (text, width, height, color, textColor, action) {
-        const T = AFRAME.THREE;
-        const canvas = document.createElement('canvas');
-        canvas.width = 512; canvas.height = 180;
-        const c = canvas.getContext('2d');
-        c.fillStyle = color; c.fillRect(0, 0, 512, 180);
-        c.fillStyle = textColor; c.textAlign = 'center'; c.textBaseline = 'middle';
-        c.font = 'bold 42px Arial'; c.fillText(text, 256, 90);
-        const material = new T.MeshBasicMaterial({
-          map: new T.CanvasTexture(canvas), transparent: true, side: T.DoubleSide
-        });
-        const mesh = new T.Mesh(new T.PlaneGeometry(width, height), material);
-        mesh.userData.uiAction = action || null;
-        this.group.add(mesh);
-        if (action) this.targets.push(mesh);
-        return mesh;
-      },
-      build: function () {
-        const T = AFRAME.THREE;
-        const bg = new T.Mesh(
-          new T.PlaneGeometry(1.55, 1.38),
-          new T.MeshBasicMaterial({ color: 0x103d2b, transparent: true, opacity: 0.97, side: T.DoubleSide })
-        );
-        bg.position.z = -0.01;
-        this.group.add(bg);
-        this.title = this.makeLabel('JUNGLEVR COMPUTER', 1.2, 0.16, '#18583a', '#baffc9');
-        this.title.position.set(0, 0.49, 0.01);
-        this.codeLabel = this.makeLabel('ROOM CODE: ------', 1.16, 0.18, '#092b20', '#ffffff');
-        this.codeLabel.position.set(0, 0.25, 0.02);
-        this.messageLabel = this.makeLabel('CREATE OR ENTER A CODE', 1.16, 0.14, '#092b20', '#baffc9');
-        this.messageLabel.position.set(0, 0.07, 0.02);
-
-        const keys = ['1','2','3','4','5','6','7','8','9','DEL','0','CREATE'];
-        keys.forEach((key, i) => {
-          const col = i % 3, row = Math.floor(i / 3);
-          const action = key === 'CREATE' ? 'create' : (key === 'DEL' ? 'delete' : 'key:' + key);
-          const b = this.makeLabel(key, 0.40, 0.16,
-            key === 'CREATE' ? '#7cff9b' : '#28684a',
-            key === 'CREATE' ? '#08281c' : '#ffffff', action);
-          b.position.set((col - 1) * 0.45, -0.12 - row * 0.19, 0.03);
-        });
-        const join = this.makeLabel('JOIN', 0.56, 0.16, '#7cff9b', '#08281c', 'join');
-        join.position.set(0.37, -0.49, 0.03);
-        const close = this.makeLabel('CLOSE', 0.56, 0.16, '#684326', '#ffffff', 'close');
-        close.position.set(-0.37, -0.49, 0.03);
-        this.updateLabels();
-      },
-      updateLabels: function () {
-        const T = AFRAME.THREE;
-        const redraw = (mesh, text, bg, fg) => {
-          const canvas = mesh.material.map.image;
-          const c = canvas.getContext('2d');
-          c.fillStyle = bg; c.fillRect(0, 0, 512, 180);
-          c.fillStyle = fg; c.textAlign = 'center'; c.textBaseline = 'middle';
-          c.font = 'bold 38px Arial'; c.fillText(text, 256, 90);
-          mesh.material.map.needsUpdate = true;
-        };
-        redraw(this.codeLabel, 'ROOM CODE: ' + (this.code || '________'), '#092b20', '#ffffff');
-        redraw(this.messageLabel, this.message.slice(0, 25), '#092b20', '#baffc9');
-      },
-      open: function () {
-        this.visible = true;
-        this.group.visible = true;
-        (this.standardObjects || []).forEach(child => { child.visible = true; });
-      },
-      close: function () { this.visible = false; this.group.visible = false; },
-      handleTrigger: function (hand) {
-        if (!this.visible) return;
-        hand.object3D.updateWorldMatrix(true, false);
-        hand.object3D.getWorldPosition(this.origin);
-        hand.object3D.getWorldDirection(this.direction);
-        // Controller forward can be reported with either local Z convention
-        // across WebXR runtimes. Test both directions and use the first hit.
-        let hits = [];
-        this.raycaster.set(this.origin, this.direction);
-        hits = this.raycaster.intersectObjects(this.targets, false);
-        if (!hits.length) {
-          this.direction.negate();
-          this.raycaster.set(this.origin, this.direction);
-          hits = this.raycaster.intersectObjects(this.targets, false);
-        }
-        if (!hits.length) return;
-        const action = hits[0].object.userData.uiAction;
-        if (action && action.indexOf('key:') === 0) {
-          if (this.code.length < 8) this.code = (this.code + action.slice(4)).replace(/[^A-Z0-9]/gi,'').toUpperCase();
-          this.message = 'Enter 4-8 letters or numbers';
-        } else if (action === 'delete') {
-          this.code = this.code.slice(0, -1);
-          this.message = 'Last digit removed';
-        } else if (action === 'create') {
-          this.code = this.code || Math.random().toString(36).slice(2,8).toUpperCase();
-          if (window.JungleNet) window.JungleNet.create(this.code);
-          this.message = 'CREATING ROOM';
-        } else if (action === 'join') {
-          if (this.code.length >= 4 && this.code.length <= 8 && window.JungleNet) { window.JungleNet.join(this.code); this.message = 'JOINING ROOM'; }
-          else this.message = 'ENTER 4-8 CHARACTERS';
-        } else if (action === 'close') {
-          this.close();
-        }
-        this.updateLabels();
-      }
-    });
-
     AFRAME.registerComponent('gorilla-move', {
       schema: {
         pushStrength: { default: 1.25 },
@@ -772,64 +601,12 @@
         this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
         this.collisionFrame = 0;
         const self = this;
+        // Pulling a trigger starts the game. (The computer keys are pressed by
+        // TOUCHING them with your hands - see the gt-computer component.)
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', function () {
-            const now = performance.now();
-            if (now - self.lastInteractionAt < 180) return;
-            self.lastInteractionAt = now;
-            const worldEntity = document.querySelector('[jungle-world]');
-            const world = worldEntity && worldEntity.components['jungle-world'];
-            const rigPos = self.el.object3D.position;
-            if (!self.started) { self.startGame(); return; }
-            if (!world || !world.interactionMeshes) return;
-            hand.object3D.updateWorldMatrix(true, false);
-            const origin = new T.Vector3(); hand.object3D.getWorldPosition(origin);
-            const direction = new T.Vector3(0,0,-1).applyQuaternion(hand.object3D.getWorldQuaternion(new T.Quaternion())).normalize();
-            const ray = new T.Raycaster(origin, direction, 0, 2.0);
-            const hits = ray.intersectObjects(world.interactionMeshes, false);
-            // VR controller rays can miss tiny keycaps. A close physical press is
-            // also accepted, using world-space distance to the actual key/button.
-            let target = null;
-            let bestDistance = 0.30;
-            // Prefer the closest physical control within reach. A ray hit is
-            // accepted only when it is also reasonably close to the hand.
-            for (const candidate of world.interactionMeshes) {
-              if (!candidate.userData.jvAction) continue;
-              candidate.updateWorldMatrix(true, false);
-              const center = new T.Vector3(); candidate.getWorldPosition(center);
-              const distance = center.distanceTo(origin);
-              const isKey = candidate.userData.jvAction.startsWith('computer-');
-              const limit = isKey ? 0.32 : 0.58;
-              if (distance < Math.min(bestDistance, limit)) { bestDistance = distance; target = candidate; }
-            }
-            if (!target && hits.length) {
-              const hit = hits[0].object;
-              if (hit.userData && hit.userData.jvAction) target = hit;
-            }
-            if (!target) return;
-            const action = target.userData.jvAction;
-            if (!action) return;
-            target.position.y = (target.userData.restY === undefined ? target.position.y : target.userData.restY) - 0.025;
-            setTimeout(() => { if (target.userData.restY !== undefined) target.position.y=target.userData.restY; }, 110);
-            if (action.startsWith('computer-key:')) {
-              world.computerInput = (world.computerInput + action.split(':')[1]).replace(/[^A-Z0-9]/g,'').slice(0,8);
-              world.updateComputerScreen();
-            } else if (action === 'computer-delete') {
-              world.computerInput = world.computerInput.slice(0,-1); world.updateComputerScreen();
-            } else if (action === 'computer-create' || action === 'computer-join') {
-              const customCode = world.computerInput.trim().toUpperCase();
-              const ui = self.el.components['vr-lobby-ui'];
-              if (customCode.length < 4 || customCode.length > 8) {
-                if (ui) { ui.open(); ui.code = customCode; ui.message = 'USE 4-8 LETTERS OR NUMBERS'; ui.updateLabels(); }
-              } else if (action === 'computer-create') {
-                if (window.JungleNet) window.JungleNet.create(customCode);
-                if (ui) { ui.open(); ui.code = customCode; ui.message = 'CREATING YOUR ROOM'; ui.updateLabels(); }
-              } else {
-                if (window.JungleNet) window.JungleNet.join(customCode);
-                if (ui) { ui.open(); ui.code = customCode; ui.message = 'JOINING ROOM'; ui.updateLabels(); }
-              }
-            }
+            if (!self.started) self.startGame();
           });
         });
       },
@@ -962,21 +739,593 @@
     });
 
     /* ------------------------------------------------------------------
+       jvr-billboard: makes an object always face the player (name tags).
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('jvr-billboard', {
+      init: function () { this.t = new AFRAME.THREE.Vector3(); this.w = new AFRAME.THREE.Vector3(); },
+      tick: function () {
+        const cam = this.el.sceneEl.camera;
+        if (!cam) return;
+        cam.getWorldPosition(this.t);
+        this.el.object3D.getWorldPosition(this.w);
+        this.el.object3D.lookAt(this.t.x, this.w.y, this.t.z);
+      }
+    });
+
+    /* ------------------------------------------------------------------
+       gorilla-turn: turn with the RIGHT thumbstick (set on the computer's
+       TURN menu: SNAP, SMOOTH or NONE). Turns around your head so you
+       never slide sideways. It does not move you - arm swinging does that.
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('gorilla-turn', {
+      init: function () {
+        const self = this;
+        this.axis = 0;
+        this.armed = true;
+        this.headEl = this.el.querySelector('#head');
+        this.rightEl = this.el.querySelector('#rightHand');
+        this.onStick = function (e) {
+          self.axis = (e.detail && typeof e.detail.x === 'number') ? e.detail.x : 0;
+        };
+        if (this.rightEl) this.rightEl.addEventListener('thumbstickmoved', this.onStick);
+      },
+      remove: function () {
+        if (this.rightEl) this.rightEl.removeEventListener('thumbstickmoved', this.onStick);
+      },
+      turnBy: function (rad) {
+        const rig = this.el.object3D, head = this.headEl && this.headEl.object3D;
+        const hx = head ? head.position.x : 0, hz = head ? head.position.z : 0;
+        const a0 = rig.rotation.y, a1 = a0 + rad;
+        // where your head is (sideways/forward of the rig origin) before and after the turn
+        const x0 = hx * Math.cos(a0) + hz * Math.sin(a0), z0 = -hx * Math.sin(a0) + hz * Math.cos(a0);
+        const x1 = hx * Math.cos(a1) + hz * Math.sin(a1), z1 = -hx * Math.sin(a1) + hz * Math.cos(a1);
+        rig.position.x += x0 - x1;
+        rig.position.z += z0 - z1;
+        rig.rotation.y = a1;
+      },
+      tick: function (time, deltaMs) {
+        const P = window.JungleProfile;
+        if (P.turn === 'NONE') return;
+        const x = this.axis, dt = Math.min(deltaMs, 50) / 1000, rad = Math.PI / 180;
+        if (P.turn === 'SMOOTH') {
+          if (Math.abs(x) > 0.2) this.turnBy(-x * (30 + P.turnSpeed * 20) * rad * dt);
+        } else {                                   // SNAP: flick the stick once per step
+          if (Math.abs(x) < 0.4) this.armed = true;
+          else if (this.armed && Math.abs(x) > 0.75) {
+            this.armed = false;
+            this.turnBy(-Math.sign(x) * (15 + P.turnSpeed * 5) * rad);
+          }
+        }
+      }
+    });
+
+    /* ------------------------------------------------------------------
+       gt-computer: the treehouse computer (Gorilla Tag style).
+       - A slanted keyboard you press by TOUCHING keys with your hands.
+       - A big screen with four menus: ROOM, NAME, COLOR, TURN.
+       - OPTION 1/2/3 keys pick choices, ENTER confirms, DELETE erases.
+       Desktop preview: click the keys with the mouse.
+       Everything is drawn with 3 draw calls (keys, key labels, screen) plus
+       a few solid boxes, so it is cheap for the Quest 2.
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('gt-computer', {
+      // reach = how many meters ABOVE a key your fingertip can be and still press it.
+      // Bigger = easier to press from above (try 0.06). Smaller = you must really touch the key.
+      schema: { reach: { default: 0.045 } },
+      init: function () {
+        const T = AFRAME.THREE, self = this, root = this.el.object3D;
+        const KH = 0.05, U = 0.17, KW = 0.15;           // key height, key pitch, key size (meters)
+        this.KH = KH;
+        this.page = 'MAIN';                              // MAIN | ROOM | NAME | COLOR | TURN
+        this.roomInput = '';
+        this.nameInput = window.JungleProfile.name;
+        this.colorSel = 0;                               // 0 = red, 1 = green, 2 = blue
+        this.notice = ''; this.noticeUntil = 0;
+        this.net = { room: '', connected: false, hosting: false, players: 0, status: '' };
+        this.dirty = true;
+        this.hands = [null, null];
+        this.handState = [{ last: -1, t: 0 }, { last: -1, t: 0 }];
+        this.lastBuzz = [0, 0];
+        this.hlPool = []; this.hlNext = 0;
+        this.v = new T.Vector3();
+        this.ray = new T.Raycaster();
+        this.ac = null;
+        this.md = null;
+
+        /* ---------- solid parts ---------- */
+        const mat = function (c) { return new T.MeshLambertMaterial({ color: c, flatShading: true }); };
+        const wood = mat(0x8a5a30), dark = mat(0x23302b), plate = mat(0x1a2a24);
+        function box(w, h, d, m, x, y, z, parent) {
+          const mesh = new T.Mesh(new T.BoxGeometry(w, h, d), m);
+          mesh.position.set(x, y, z);
+          (parent || root).add(mesh);
+          return mesh;
+        }
+        box(2.7, 0.9, 1.0, wood, 0, 0.45, -0.15);          // console base
+        box(0.9, 0.9, 0.25, dark, 0, 1.2, -0.72);           // neck up to the monitor
+        const monitor = new T.Group();                       // monitor tilts down a little toward you
+        monitor.position.set(0, 2.35, -0.70);
+        monitor.rotation.x = 0.12;
+        root.add(monitor);
+        box(2.78, 1.6, 0.12, dark, 0, 0, 0, monitor);
+
+        /* ---------- keyboard ---------- */
+        const kb = this.kb = new T.Group();
+        kb.position.set(0, 1.16, 0);
+        kb.rotation.x = 0.35;                                // slanted: back row is higher
+        root.add(kb);
+        box(2.7, 0.9, 0.9, wood, 0, -0.47, 0, kb);           // wedge that holds the keys
+        box(2.7, 0.03, 0.92, plate, 0, -0.005, 0, kb);       // dark plate under the keys
+
+        const keys = this.keys = [];
+        function addKey(id, label, x, z, w, kind) {
+          keys.push({ id: id, label: label, x: x, z: z, w: w, d: KW, kind: kind, litUntil: 0, isLit: false });
+        }
+        ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'].forEach(function (row, ri) {
+          for (let i = 0; i < row.length; i++) {
+            addKey('c:' + row.charAt(i), row.charAt(i), (i - (row.length - 1) / 2) * U, -0.34 + ri * U, KW, 'char');
+          }
+        });
+        const bz = -0.34 + 4 * U;
+        addKey('opt1', 'OPTION 1', -0.68, bz, 0.32, 'opt');
+        addKey('opt2', 'OPTION 2', -0.34, bz, 0.32, 'opt');
+        addKey('opt3', 'OPTION 3', 0.00, bz, 0.32, 'opt');
+        addKey('delete', 'DELETE', 0.34, bz, 0.32, 'del');
+        addKey('enter', 'ENTER', 0.68, bz, 0.32, 'enter');
+        ['ROOM', 'NAME', 'COLOR', 'TURN'].forEach(function (m, i) {
+          addKey('menu:' + m, m, 1.12, -0.34 + i * U, 0.32, 'menu');
+        });
+        this.KIND_COLOR = { char: '#2a5f45', opt: '#8a5a1e', del: '#a33a3a', enter: '#1f9d55', menu: '#1d6b8f' };
+
+        // key bodies: ONE instanced mesh (1 draw call)
+        const bodyGeo = new T.BoxGeometry(1, 1, 1); bodyGeo.translate(0, 0.5, 0);
+        const bodies = new T.InstancedMesh(bodyGeo, new T.MeshLambertMaterial({ color: 0xffffff }), keys.length);
+        const dummy = new T.Object3D(), col = new T.Color();
+        keys.forEach(function (k, i) {
+          dummy.position.set(k.x, 0, k.z); dummy.scale.set(k.w, KH, k.d); dummy.updateMatrix();
+          bodies.setMatrixAt(i, dummy.matrix);
+          bodies.setColorAt(i, col.set(self.KIND_COLOR[k.kind]).multiplyScalar(0.55));
+        });
+        bodies.instanceMatrix.needsUpdate = true;
+        if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
+        bodies.frustumCulled = false;
+        kb.add(bodies);
+
+        // key labels: ONE mesh that reads a single picture (atlas) of every key face
+        const AW = 1024, AH = 1024;
+        const atlas = this.atlas = document.createElement('canvas'); atlas.width = AW; atlas.height = AH;
+        this.actx = atlas.getContext('2d');
+        let cx = 0, cy = 0;
+        keys.forEach(function (k) {
+          const cw = k.w > 0.2 ? 256 : 128;
+          if (cx + cw > AW) { cx = 0; cy += 128; }
+          k.cell = { x: cx, y: cy, w: cw, h: 128 };
+          cx += cw;
+        });
+        const pos = new Float32Array(keys.length * 12), uv = new Float32Array(keys.length * 8);
+        const idx = new Uint16Array(keys.length * 6), yTop = KH + 0.002;
+        keys.forEach(function (k, i) {
+          const x0 = k.x - k.w / 2, x1 = k.x + k.w / 2, z0 = k.z - k.d / 2, z1 = k.z + k.d / 2;
+          pos.set([x0, yTop, z0,  x1, yTop, z0,  x1, yTop, z1,  x0, yTop, z1], i * 12);
+          const u0 = k.cell.x / AW, u1 = (k.cell.x + k.cell.w) / AW;
+          const vT = 1 - k.cell.y / AH, vB = 1 - (k.cell.y + k.cell.h) / AH;
+          uv.set([u0, vT,  u1, vT,  u1, vB,  u0, vB], i * 8);
+          idx.set([i * 4, i * 4 + 3, i * 4 + 2,  i * 4, i * 4 + 2, i * 4 + 1], i * 6);
+        });
+        const capGeo = new T.BufferGeometry();
+        capGeo.setAttribute('position', new T.BufferAttribute(pos, 3));
+        capGeo.setAttribute('uv', new T.BufferAttribute(uv, 2));
+        capGeo.setIndex(new T.BufferAttribute(idx, 1));
+        capGeo.computeBoundingSphere();
+        this.atlasTex = new T.CanvasTexture(atlas);
+        if (T.SRGBColorSpace) this.atlasTex.colorSpace = T.SRGBColorSpace;
+        this.atlasTex.anisotropy = 4;
+        this.cap = new T.Mesh(capGeo, new T.MeshBasicMaterial({ map: this.atlasTex, side: T.DoubleSide, toneMapped: false }));
+        this.cap.frustumCulled = false;
+        kb.add(this.cap);
+        keys.forEach(function (k) { self.drawKey(k, 0); });
+        this.atlasTex.needsUpdate = true;
+
+        // a few glowing quads that light up the key you just pressed (no texture re-upload = no hitch)
+        const hlGeo = new T.PlaneGeometry(1, 1); hlGeo.rotateX(-Math.PI / 2);
+        for (let i = 0; i < 4; i++) {
+          const m = new T.Mesh(hlGeo, new T.MeshBasicMaterial({ color: 0xf4ff7a, transparent: true, opacity: 0.6, depthWrite: false, toneMapped: false }));
+          m.visible = false; m.renderOrder = 5; m.frustumCulled = false;
+          kb.add(m);
+          this.hlPool.push({ mesh: m, until: 0 });
+        }
+
+        /* ---------- screen ---------- */
+        const sc = this.screen = document.createElement('canvas'); sc.width = 1024; sc.height = 576;
+        this.sctx = sc.getContext('2d');
+        this.scTex = new T.CanvasTexture(sc);
+        if (T.SRGBColorSpace) this.scTex.colorSpace = T.SRGBColorSpace;
+        this.scTex.anisotropy = 4;
+        const screenMesh = new T.Mesh(new T.PlaneGeometry(2.6, 1.4625),
+          new T.MeshBasicMaterial({ map: this.scTex, toneMapped: false }));
+        screenMesh.position.set(0, 0, 0.062);
+        monitor.add(screenMesh);
+
+        /* ---------- events ---------- */
+        this.onNet = function (e) { self.net = e.detail; self.dirty = true; };
+        this.onProfile = function () { self.dirty = true; };
+        window.addEventListener('jvr-net', this.onNet);
+        window.addEventListener('jvr-profile', this.onProfile);
+        this.onDown = function (e) { self.md = { x: e.clientX, y: e.clientY }; };
+        this.onUp = function (e) {
+          const md = self.md; self.md = null;
+          if (!md || self.el.sceneEl.is('vr-mode')) return;
+          if (!(e.target && e.target.tagName === 'CANVAS')) return;
+          if (Math.hypot(e.clientX - md.x, e.clientY - md.y) > 6) return;     // it was a drag, not a click
+          self.clickAt(e.clientX, e.clientY);
+        };
+        window.addEventListener('mousedown', this.onDown);
+        window.addEventListener('mouseup', this.onUp);
+        this.draw();
+      },
+
+      remove: function () {
+        window.removeEventListener('jvr-net', this.onNet);
+        window.removeEventListener('jvr-profile', this.onProfile);
+        window.removeEventListener('mousedown', this.onDown);
+        window.removeEventListener('mouseup', this.onUp);
+      },
+
+      /* ----- drawing the key faces (state 0 = normal, 1 = pressed) ----- */
+      drawKey: function (k, state) {
+        const g = this.actx, c = k.cell;
+        g.fillStyle = '#0d1d17'; g.fillRect(c.x, c.y, c.w, c.h);
+        g.fillStyle = state ? '#f4ff7a' : this.KIND_COLOR[k.kind];
+        this.rr(g, c.x + 6, c.y + 6, c.w - 12, c.h - 12, 18); g.fill();
+        g.fillStyle = state ? '#0c2a1b' : '#ffffff';
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.font = 'bold ' + (k.label.length > 1 ? 40 : 76) + 'px Arial';
+        g.fillText(k.label, c.x + c.w / 2, c.y + c.h / 2 + 3);
+      },
+      rr: function (g, x, y, w, h, r) {
+        g.beginPath();
+        g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+        g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+      },
+
+      /* ----- drawing the screen ----- */
+      draw: function () {
+        const g = this.sctx, W = 1024, H = 576, P = window.JungleProfile, net = this.net, self = this;
+        function text(s, x, y, size, color, align) {
+          g.font = 'bold ' + size + 'px Arial'; g.fillStyle = color || '#baffc9'; g.textAlign = align || 'center';
+          g.fillText(s, x, y);
+        }
+        const bg = g.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0, '#0b3d2b'); bg.addColorStop(1, '#06241a');
+        g.fillStyle = bg; g.fillRect(0, 0, W, H);
+        g.strokeStyle = '#7cff9b'; g.lineWidth = 6; g.strokeRect(10, 10, W - 20, H - 20);
+        g.textBaseline = 'middle';
+
+        text('JUNGLEVR', 40, 58, 54, '#7cff9b', 'left');
+        text(net.connected ? ('ROOM ' + net.room + '  -  ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
+                           : 'NOT IN A ROOM', W - 40, 58, 30, net.connected ? '#baffc9' : '#8fb59c', 'right');
+        ['ROOM', 'NAME', 'COLOR', 'TURN'].forEach(function (t, i) {
+          const on = self.page === t;
+          g.fillStyle = on ? '#7cff9b' : '#14513a';
+          self.rr(g, 40 + i * 190, 100, 172, 50, 12); g.fill();
+          text(t, 40 + i * 190 + 86, 126, 28, on ? '#08281c' : '#baffc9');
+        });
+
+        const codeBox = function (s) {
+          g.strokeStyle = '#7cff9b'; g.lineWidth = 4; self.rr(g, 262, 225, 500, 90, 14); g.stroke();
+          text(s, 512, 272, 64, '#ffffff');
+        };
+
+        if (this.page === 'MAIN') {
+          text('WELCOME, ' + P.name, 512, 215, 50, '#ffffff');
+          text('TOUCH THE KEYS WITH YOUR HANDS', 512, 280, 32, '#baffc9');
+          text('ROOM  -  JOIN OR CREATE A ROOM', 150, 345, 30, '#ffffff', 'left');
+          text('NAME  -  CHOOSE YOUR NAME', 150, 390, 30, '#ffffff', 'left');
+          text('COLOR  -  PICK YOUR FUR COLOR', 150, 435, 30, '#ffffff', 'left');
+          text('TURN  -  SNAP OR SMOOTH TURNING', 150, 480, 30, '#ffffff', 'left');
+        } else if (this.page === 'ROOM') {
+          if (net.connected) {
+            text('YOU ARE IN ROOM', 512, 205, 34, '#9be8b4');
+            text(net.room, 512, 285, 92, '#ffffff');
+            text(net.players + (net.players === 1 ? ' PLAYER HERE' : ' PLAYERS HERE'), 512, 360, 36, '#baffc9');
+            text('SHARE THE CODE WITH A FRIEND', 512, 410, 30, '#baffc9');
+            text('OPTION 3 = LEAVE ROOM', 512, 465, 34, '#ffffff');
+          } else {
+            text('ROOM CODE', 512, 200, 34, '#9be8b4');
+            codeBox(this.roomInput + (this.roomInput.length < 8 ? '_' : ''));
+            text('TYPE 4-8 LETTERS OR NUMBERS', 512, 360, 30, '#baffc9');
+            text('ENTER = JOIN OR CREATE THIS ROOM', 512, 410, 34, '#ffffff');
+            text('OPTION 1 = RANDOM CODE', 512, 460, 30, '#baffc9');
+          }
+        } else if (this.page === 'NAME') {
+          text('YOUR NAME', 512, 200, 34, '#9be8b4');
+          codeBox(this.nameInput + (this.nameInput.length < 12 ? '_' : ''));
+          text('TYPE UP TO 12 LETTERS OR NUMBERS', 512, 360, 30, '#baffc9');
+          text('ENTER = SAVE      DELETE = ERASE', 512, 410, 34, '#ffffff');
+          text('SAVED NAME: ' + P.name, 512, 460, 30, '#baffc9');
+        } else if (this.page === 'COLOR') {
+          const chans = ['r', 'g', 'b'], names = ['R', 'G', 'B'], tint = ['#ff6b6b', '#6bff8a', '#6bb5ff'];
+          for (let i = 0; i < 3; i++) {
+            const y = 215 + i * 72, sel = this.colorSel === i;
+            if (sel) { g.fillStyle = '#14513a'; self.rr(g, 40, y - 32, 620, 64, 12); g.fill(); }
+            text((sel ? '> ' : '') + names[i], 70, y, 46, sel ? '#ffffff' : tint[i], 'left');
+            for (let s = 1; s <= 9; s++) {
+              g.fillStyle = s <= P[chans[i]] ? tint[i] : '#1d3b30';
+              g.fillRect(170 + (s - 1) * 42, y - 18, 36, 36);
+            }
+            text(String(P[chans[i]]), 600, y, 46, '#ffffff');
+          }
+          g.fillStyle = P.hex; self.rr(g, 700, 185, 280, 235, 20); g.fill();
+          g.strokeStyle = '#ffffff'; g.lineWidth = 4; self.rr(g, 700, 185, 280, 235, 20); g.stroke();
+          text('YOUR FUR', 840, 450, 26, '#baffc9');
+          text('OPTION 1 / 2 / 3 = PICK R / G / B', 512, 470, 28, '#ffffff');
+          text('NUMBER KEYS 0-9 = SET THE AMOUNT', 512, 505, 28, '#baffc9');
+        } else if (this.page === 'TURN') {
+          const modes = ['SNAP', 'SMOOTH', 'NONE'], labels = ['SNAP TURN', 'SMOOTH TURN', 'NO TURN'];
+          for (let i = 0; i < 3; i++) {
+            const y = 215 + i * 68, on = P.turn === modes[i];
+            g.fillStyle = on ? '#7cff9b' : '#14513a'; self.rr(g, 150, y - 28, 724, 56, 12); g.fill();
+            text('OPTION ' + (i + 1) + '   ' + labels[i], 180, y, 34, on ? '#08281c' : '#baffc9', 'left');
+            if (on) text('ON', 840, y, 30, '#08281c', 'right');
+          }
+          text('TURN SPEED: ' + P.turnSpeed + '    (NUMBER KEYS 1-9)', 512, 430, 34, '#ffffff');
+          text('USE THE RIGHT THUMBSTICK TO TURN', 512, 480, 28, '#baffc9');
+        }
+
+        const foot = this.notice || (this.page === 'ROOM' ? net.status : '');
+        if (foot) text(foot.slice(0, 44), 512, 538, 30, '#ffe14d');
+        this.scTex.needsUpdate = true;
+        this.dirty = false;
+      },
+
+      /* ----- what each key does ----- */
+      say: function (msg) {
+        this.notice = msg;
+        this.noticeUntil = this.el.sceneEl.time + 3500;
+        this.dirty = true;
+      },
+
+      press: function (idx, hand) {
+        const k = this.keys[idx], P = window.JungleProfile, id = k.id;
+        let ok = true;
+        this.flash(idx);
+        if (hand >= 0) this.buzz(hand);
+        if (id.indexOf('menu:') === 0) {
+          this.page = id.slice(5);
+          if (this.page === 'NAME') this.nameInput = P.name;
+          this.say('');
+        } else if (id.indexOf('c:') === 0) {
+          ok = this.typeChar(id.charAt(2));
+        } else if (id === 'delete') {
+          ok = this.erase();
+        } else if (id === 'enter') {
+          ok = this.confirm();
+        } else {
+          ok = this.option(Number(id.charAt(3)));
+        }
+        this.beep(ok ? 'key' : 'bad');
+        this.dirty = true;
+      },
+
+      typeChar: function (ch) {
+        const P = window.JungleProfile;
+        if (this.page === 'ROOM') {
+          if (this.net.connected) { this.say('LEAVE THE ROOM FIRST (OPTION 3)'); return false; }
+          if (this.roomInput.length >= 8) { this.say('8 CHARACTERS MAX'); return false; }
+          this.roomInput += ch; this.say(''); return true;
+        }
+        if (this.page === 'NAME') {
+          if (this.nameInput.length >= 12) { this.say('12 CHARACTERS MAX'); return false; }
+          this.nameInput += ch; this.say(''); return true;
+        }
+        if (this.page === 'COLOR') {
+          if (!/[0-9]/.test(ch)) { this.say('USE THE NUMBER KEYS 0-9'); return false; }
+          const patch = {}; patch[['r', 'g', 'b'][this.colorSel]] = Number(ch);
+          P.set(patch); this.say(''); return true;
+        }
+        if (this.page === 'TURN') {
+          if (!/[1-9]/.test(ch)) { this.say('SPEED IS 1 TO 9'); return false; }
+          P.set({ turnSpeed: Number(ch) }); this.say(''); return true;
+        }
+        this.say('PRESS A MENU KEY ON THE RIGHT'); return false;
+      },
+
+      erase: function () {
+        if (this.page === 'ROOM' && !this.net.connected) { this.roomInput = this.roomInput.slice(0, -1); this.say(''); return true; }
+        if (this.page === 'NAME') { this.nameInput = this.nameInput.slice(0, -1); this.say(''); return true; }
+        return false;
+      },
+
+      confirm: function () {
+        const P = window.JungleProfile;
+        if (this.page === 'ROOM') {
+          if (this.net.connected) { this.say('YOU ARE ALREADY IN A ROOM'); return false; }
+          const code = this.roomInput;
+          if (code.length < 4 || code.length > 8) { this.say('CODE NEEDS 4-8 LETTERS OR NUMBERS'); return false; }
+          if (window.JungleNet) window.JungleNet.enter(code);
+          return true;
+        }
+        if (this.page === 'NAME') {
+          if (!this.nameInput.length) { this.say('TYPE A NAME FIRST'); return false; }
+          P.set({ name: this.nameInput }); this.say('NAME SAVED: ' + P.name); return true;
+        }
+        if (this.page === 'COLOR') { this.say('COLOR SAVED'); return true; }
+        if (this.page === 'TURN') { this.say('TURN SETTINGS SAVED'); return true; }
+        this.say('PRESS A MENU KEY ON THE RIGHT'); return false;
+      },
+
+      option: function (n) {
+        const P = window.JungleProfile;
+        if (this.page === 'ROOM') {
+          if (n === 1 && !this.net.connected) {
+            const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = '';
+            for (let i = 0; i < 6; i++) c += abc.charAt(Math.floor(Math.random() * abc.length));
+            this.roomInput = c; this.say(''); return true;
+          }
+          if (n === 3) {
+            if (this.net.connected && window.JungleNet) { window.JungleNet.leave(); return true; }
+            this.say('YOU ARE NOT IN A ROOM'); return false;
+          }
+          this.say('THAT OPTION IS NOT USED HERE'); return false;
+        }
+        if (this.page === 'COLOR') {
+          this.colorSel = n - 1; this.say('EDITING ' + ['RED', 'GREEN', 'BLUE'][n - 1]); return true;
+        }
+        if (this.page === 'TURN') {
+          P.set({ turn: ['SNAP', 'SMOOTH', 'NONE'][n - 1] }); this.say(''); return true;
+        }
+        this.say('THAT OPTION IS NOT USED HERE'); return false;
+      },
+
+      /* ----- feedback: key flash, click sound, controller buzz ----- */
+      flash: function (idx) {
+        const k = this.keys[idx], slot = this.hlPool[this.hlNext];
+        this.hlNext = (this.hlNext + 1) % this.hlPool.length;
+        slot.until = this.el.sceneEl.time + 170;
+        slot.mesh.position.set(k.x, this.KH + 0.004, k.z);
+        slot.mesh.scale.set(k.w, 1, k.d);
+        slot.mesh.visible = true;
+      },
+
+      beep: function (kind) {
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          if (!this.ac) this.ac = new AC();
+          const ac = this.ac;
+          if (ac.state === 'suspended') ac.resume();
+          const t0 = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+          const f = kind === 'bad' ? [200, 150] : [780, 1040];
+          o.type = kind === 'bad' ? 'sawtooth' : 'square';
+          o.frequency.setValueAtTime(f[0], t0); o.frequency.setValueAtTime(f[1], t0 + 0.045);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.exponentialRampToValueAtTime(0.12, t0 + 0.005);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.11);
+          o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + 0.12);
+        } catch (e) { /* sound is optional */ }
+      },
+
+      buzz: function (h) {
+        const el = this.hands[h], now = performance.now();
+        if (!el || now - this.lastBuzz[h] < 50) return;
+        this.lastBuzz[h] = now;
+        try {
+          const tc = el.components['tracked-controls'];
+          const gp = tc && tc.controller && tc.controller.gamepad;
+          if (!gp) return;
+          const act = gp.hapticActuators && gp.hapticActuators[0];
+          if (act && act.pulse) { act.pulse(0.6, 40); return; }
+          if (gp.vibrationActuator && gp.vibrationActuator.playEffect) {
+            gp.vibrationActuator.playEffect('dual-rumble', { duration: 40, strongMagnitude: 0.6, weakMagnitude: 0.6 });
+          }
+        } catch (e) { /* haptics are optional */ }
+      },
+
+      /* ----- which key is at this spot? (x, z are keyboard-local meters) ----- */
+      hitTest: function (lx, lz) {
+        let best = -1, bd = 1e9;
+        const M = 0.008;                                   // forgiving: gaps between keys still pick the nearest key
+        for (let i = 0; i < this.keys.length; i++) {
+          const k = this.keys[i];
+          const dx = Math.abs(lx - k.x) - k.w / 2, dz = Math.abs(lz - k.z) - k.d / 2;
+          if (dx < M && dz < M) {
+            const d = Math.max(dx, dz);
+            if (d < bd) { bd = d; best = i; }
+          }
+        }
+        return best;
+      },
+
+      // world position of the top-middle of a key (used for tests and for help)
+      keyWorld: function (id, out) {
+        for (let i = 0; i < this.keys.length; i++) {
+          if (this.keys[i].id === id) { return this.kb.localToWorld(out.set(this.keys[i].x, this.KH, this.keys[i].z)); }
+        }
+        return null;
+      },
+
+      // mouse click in the desktop preview
+      clickAt: function (clientX, clientY) {
+        const T = AFRAME.THREE, cam = this.el.sceneEl.camera, canvas = this.el.sceneEl.canvas;
+        if (!cam || !canvas) return;
+        const r = canvas.getBoundingClientRect();
+        const ndc = new T.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+        this.ray.setFromCamera(ndc, cam);
+        const hits = this.ray.intersectObject(this.cap, false);
+        if (!hits.length) return;
+        const l = this.kb.worldToLocal(hits[0].point.clone());
+        const i = this.hitTest(l.x, l.z);
+        if (i >= 0) this.press(i, -1);
+      },
+
+      tick: function (time) {
+        if (this.notice && time > this.noticeUntil) { this.notice = ''; this.dirty = true; }
+        if (this.dirty) this.draw();
+
+        // let the key glow fade after a moment
+        for (let n = 0; n < this.hlPool.length; n++) {
+          const slot = this.hlPool[n];
+          if (slot.mesh.visible && time > slot.until) slot.mesh.visible = false;
+        }
+
+        // hands: touching a key presses it (once per touch)
+        if (!this.hands[0]) this.hands[0] = document.getElementById('leftHand');
+        if (!this.hands[1]) this.hands[1] = document.getElementById('rightHand');
+        const p = this.el.object3D.position, v = this.v;
+        for (let h = 0; h < 2; h++) {
+          const el = this.hands[h], st = this.handState[h];
+          if (!el || !el.object3D) continue;
+          v.set(0, -0.02, -0.08);                          // fingertip-ish point in front of the controller
+          el.object3D.localToWorld(v);
+          const dx = v.x - p.x, dz = v.z - p.z;
+          if (dx * dx + dz * dz > 6.25 || Math.abs(v.y - p.y) > 3.5) { st.last = -1; continue; }   // far away: skip
+          this.kb.worldToLocal(v);
+          let i = -1;
+          if (v.y < this.KH + this.data.reach && v.y > this.KH - 0.16) i = this.hitTest(v.x, v.z);
+          if (i !== st.last) {
+            st.last = i;
+            if (i >= 0 && time - st.t > 90) { st.t = time; this.press(i, h); }
+          }
+        }
+      }
+    });
+
+    /* ------------------------------------------------------------------
        Lightweight peer-to-peer room networking. PeerJS provides signaling;
        movement is sent directly between players. No account or API key needed.
+       The treehouse computer calls enter() / leave(); the page listens for
+       the 'jvr-net' event to show the room state.
     ------------------------------------------------------------------ */
     window.JungleNet = (function () {
-      let peer = null, connections = [], room = '', syncTimer = null;
+      let peer = null, connections = [], room = '', syncTimer = null, joinTimer = null;
       const remotes = new Map();
       const scene = document.querySelector('a-scene');
       const rig = document.querySelector('#rig');
-      const status = (msg) => {
-        const el = document.getElementById('lobbyMessage'); if (el) el.textContent = msg;
-        const comp = rig && rig.components['vr-lobby-ui'];
-        if (comp) { comp.message = msg.toUpperCase().slice(0,25); comp.updateLabels(); }
-      };
+      const state = { room: '', connected: false, hosting: false, players: 0, status: '' };
+      const cleanCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+
+      // Tell everyone listening (computer screen, 2D panel) what is going on.
+      function status(msg) {
+        if (typeof msg === 'string') state.status = msg;
+        state.players = state.connected ? 1 + connections.filter(c => c.open).length : 0;
+        const el = document.getElementById('lobbyMessage');
+        if (el && state.status) el.textContent = state.status;
+        window.dispatchEvent(new CustomEvent('jvr-net', { detail: Object.assign({}, state) }));
+      }
+
+      /* ---- other players: a body, a head and a floating name tag ---- */
+      function drawTag(entity, name) {
+        const c = entity._tagCanvas, g = c.getContext('2d');
+        g.clearRect(0, 0, c.width, c.height);
+        g.fillStyle = 'rgba(8,40,28,0.82)'; g.fillRect(0, 0, c.width, c.height);
+        g.strokeStyle = '#7cff9b'; g.lineWidth = 6; g.strokeRect(3, 3, c.width - 6, c.height - 6);
+        g.fillStyle = '#ffffff'; g.font = 'bold 58px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillText(name, c.width / 2, c.height / 2 + 3);
+        entity._tagTex.needsUpdate = true;
+      }
       function makeRemote(id) {
         let entity = remotes.get(id); if (entity) return entity;
+        const T = AFRAME.THREE;
         entity = document.createElement('a-entity');
         entity.setAttribute('position', '0 0 0');
         const body = document.createElement('a-sphere');
@@ -985,21 +1334,50 @@
         const head = document.createElement('a-sphere');
         head.setAttribute('radius', '0.27'); head.setAttribute('color', '#a96842');
         head.setAttribute('position', '0 1.78 0'); entity.appendChild(head);
-        const eye1 = document.createElement('a-sphere'); eye1.setAttribute('radius','.035'); eye1.setAttribute('color','#111'); eye1.setAttribute('position','-.09 1.81 -.23'); entity.appendChild(eye1);
-        const eye2 = eye1.cloneNode(); eye2.setAttribute('position','.09 1.81 -.23'); entity.appendChild(eye2);
+        const eye1 = document.createElement('a-sphere'); eye1.setAttribute('radius', '.035'); eye1.setAttribute('color', '#111'); eye1.setAttribute('position', '-.09 1.81 -.23'); entity.appendChild(eye1);
+        const eye2 = eye1.cloneNode(); eye2.setAttribute('position', '.09 1.81 -.23'); entity.appendChild(eye2);
+        // name tag (a canvas picture, so no fonts need to download)
+        const tag = document.createElement('a-entity');
+        tag.setAttribute('position', '0 2.3 0'); tag.setAttribute('jvr-billboard', '');
+        const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+        entity._tagCanvas = c; entity._tagTex = new T.CanvasTexture(c);
+        if (T.SRGBColorSpace) entity._tagTex.colorSpace = T.SRGBColorSpace;
+        const tagMesh = new T.Mesh(new T.PlaneGeometry(1.2, 0.3),
+          new T.MeshBasicMaterial({ map: entity._tagTex, side: T.DoubleSide, toneMapped: false }));
+        entity.appendChild(tag);
+        tag.setObject3D('tag', tagMesh);
+        entity._body = body; entity._head = head; entity._name = ''; entity._hex = '';
         scene.appendChild(entity); remotes.set(id, entity); return entity;
+      }
+      function paint(entity, name, hex) {
+        if (hex && entity._hex !== hex) {
+          entity._hex = hex; entity._body.setAttribute('color', hex); entity._head.setAttribute('color', hex);
+        }
+        if (name && entity._name !== name) { entity._name = name; drawTag(entity, name); }
       }
       function removeConnection(conn) {
         connections = connections.filter(c => c !== conn);
         const entity = remotes.get(conn.peer); if (entity) { entity.remove(); remotes.delete(conn.peer); }
+        if (!state.hosting && connections.length === 0) {
+          state.connected = false; state.room = ''; status('THE HOST LEFT THE ROOM');
+        } else status();
       }
       function attach(conn) {
-        conn.on('open', () => { if (!connections.includes(conn)) connections.push(conn); status('CONNECTED TO ROOM ' + room); });
+        conn.on('open', () => {
+          if (!connections.includes(conn)) connections.push(conn);
+          if (!state.hosting) { state.connected = true; state.room = room; }
+          status('CONNECTED TO ROOM ' + room);
+        });
         conn.on('data', data => {
-          if (!data || data.type !== 'pos' || !Array.isArray(data.p)) return;
+          // Never trust data from other players: check everything.
+          if (!data || data.type !== 'pos' || !Array.isArray(data.p) || data.p.length !== 3) return;
+          if (!data.p.every(Number.isFinite)) return;
           const avatar = makeRemote(conn.peer);
           avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
           avatar.object3D.rotation.y = Number(data.r) || 0;
+          const name = String(data.n || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+          const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
+          paint(avatar, name || 'PLAYER', hex);
         });
         conn.on('close', () => removeConnection(conn));
         conn.on('error', () => removeConnection(conn));
@@ -1008,35 +1386,68 @@
         if (syncTimer) clearInterval(syncTimer);
         syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
-          const p = rig.object3D.position, r = rig.object3D.rotation.y;
-          const packet = {type:'pos', p:[p.x,p.y,p.z], r};
-          connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch(e) {} } });
+          const p = rig.object3D.position, r = rig.object3D.rotation.y, P = window.JungleProfile;
+          const packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex };
+          connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
         }, 100);
       }
+
+      /* ---- rooms ---- */
       function create(customCode) {
         if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
-        cleanup(); room = String(customCode || Math.floor(100000 + Math.random()*900000)).toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
+        cleanup();
+        room = cleanCode(customCode || Math.floor(100000 + Math.random() * 900000));
         if (room.length < 4) { status('ROOM CODE MUST BE 4-8 CHARACTERS'); return; }
-        peer = new Peer('jvr-' + room.toLowerCase());
-        peer.on('open', () => { document.getElementById('roomCode').value = room; status('ROOM ' + room + ' READY - SHARE THE CODE'); beginSync(); });
-        peer.on('connection', attach);
-        peer.on('error', err => status(err.type === 'unavailable-id' ? 'ROOM CODE BUSY - CREATE AGAIN' : 'NETWORK ERROR: ' + err.type));
+        state.hosting = true;
+        status('CREATING ROOM ' + room + '...');
+        const me = peer = new Peer('jvr-' + room.toLowerCase());
+        me.on('open', () => {
+          if (peer !== me) return;
+          state.connected = true; state.room = room;
+          const input = document.getElementById('roomCode'); if (input) input.value = room;
+          status('ROOM ' + room + ' READY - SHARE THE CODE');
+          beginSync();
+        });
+        me.on('connection', attach);
+        me.on('error', err => {
+          if (peer !== me) return;
+          state.connected = false; state.hosting = false; state.room = '';
+          status(err.type === 'unavailable-id' ? 'ROOM CODE BUSY - TRY ANOTHER' : 'NETWORK ERROR: ' + err.type);
+        });
       }
-      function join(code) {
+      // allowCreate = true: if nobody is hosting this code, become the host (what the computer does).
+      function join(code, allowCreate) {
         if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
-        code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
+        code = cleanCode(code);
         if (code.length < 4) { status('ENTER A 4-8 CHARACTER ROOM CODE'); return; }
-        cleanup(); room = code; peer = new Peer();
-        peer.on('open', () => { const conn = peer.connect('jvr-' + room.toLowerCase(), { reliable:true }); attach(conn); setTimeout(() => { if (!conn.open) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000); beginSync(); });
-        peer.on('error', err => status('NETWORK ERROR: ' + err.type));
+        cleanup(); room = code; state.hosting = false;
+        status('JOINING ROOM ' + code + '...');
+        const me = peer = new Peer();
+        me.on('open', () => {
+          if (peer !== me) return;
+          const conn = peer.connect('jvr-' + room.toLowerCase(), { reliable: true });
+          attach(conn);
+          joinTimer = setTimeout(() => { if (!conn.open && peer === me) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000);
+          beginSync();
+        });
+        me.on('error', err => {
+          if (peer !== me) return;
+          if (err.type === 'peer-unavailable' && allowCreate) { create(code); return; }
+          status(err.type === 'peer-unavailable' ? 'NO ROOM WITH THAT CODE' : 'NETWORK ERROR: ' + err.type);
+        });
       }
+      function enter(code) { join(code, true); }
+      function leave() { cleanup(); status('YOU LEFT THE ROOM'); }
       function cleanup() {
         if (syncTimer) clearInterval(syncTimer); syncTimer = null;
-        connections.forEach(c => { try { c.close(); } catch(e) {} }); connections = [];
+        if (joinTimer) clearTimeout(joinTimer); joinTimer = null;
+        const old = peer; peer = null;                       // so late events from the old peer are ignored
+        connections.forEach(c => { try { c.close(); } catch (e) {} }); connections = [];
         remotes.forEach(e => e.remove()); remotes.clear();
-        if (peer) { try { peer.destroy(); } catch(e) {} } peer = null;
+        if (old) { try { old.destroy(); } catch (e) {} }
+        state.connected = false; state.hosting = false; state.room = ''; state.players = 0;
       }
-      return {create, join, cleanup};
+      return { create, join: (c) => join(c, false), enter, leave, cleanup, state };
     })();
 
     /* ------------------------------------------------------------------
@@ -1113,7 +1524,6 @@
         overlay.classList.remove('hidden');
         openLobby.style.display = 'block';
         const rig = document.querySelector('#rig');
-        if (rig && rig.components['vr-lobby-ui']) rig.components['vr-lobby-ui'].close();
         setup();
       });
 
