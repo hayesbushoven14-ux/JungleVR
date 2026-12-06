@@ -73,6 +73,7 @@
   </div>
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
+  <button id="micToggle" style="position:fixed;z-index:12;left:14px;top:14px;padding:11px 15px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">🎙 MIC OFF</button>
 
   <a-scene
     vr-mode-ui="enabled: false"
@@ -872,7 +873,7 @@
         addKey('opt3', 'OPTION 3', 0.00, bz, 0.32, 'opt');
         addKey('delete', 'DELETE', 0.34, bz, 0.32, 'del');
         addKey('enter', 'ENTER', 0.68, bz, 0.32, 'enter');
-        ['ROOM', 'NAME', 'COLOR', 'TURN'].forEach(function (m, i) {
+        ['ROOM', 'NAME', 'COLOR', 'TURN', 'MIC'].forEach(function (m, i) {
           addKey('menu:' + m, m, 1.12, -0.34 + i * U, 0.32, 'menu');
         });
         this.KIND_COLOR = { char: '#2a5f45', opt: '#8a5a1e', del: '#a33a3a', enter: '#1f9d55', menu: '#1d6b8f' };
@@ -1093,7 +1094,8 @@
         if (id.indexOf('menu:') === 0) {
           this.page = id.slice(5);
           if (this.page === 'NAME') this.nameInput = P.name;
-          this.say('');
+          if (this.page === 'MIC' && window.JungleNet) window.JungleNet.toggleMic();
+          this.say(this.page === 'MIC' ? (window.JungleNet && window.JungleNet.micOn() ? 'MICROPHONE ON' : 'MICROPHONE OFF') : '');
         } else if (id.indexOf('c:') === 0) {
           ok = this.typeChar(id.charAt(2));
         } else if (id === 'delete') {
@@ -1298,10 +1300,12 @@
     ------------------------------------------------------------------ */
     window.JungleNet = (function () {
       let peer = null, connections = [], room = '', syncTimer = null, joinTimer = null;
+      let localStream = null, micEnabled = false;
+      const voiceCalls = new Map();
       const remotes = new Map();
       const scene = document.querySelector('a-scene');
       const rig = document.querySelector('#rig');
-      const state = { room: '', connected: false, hosting: false, players: 0, status: '' };
+      const state = { room: '', connected: false, hosting: false, players: 0, status: '', mic: false };
       const cleanCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 
       // Tell everyone listening (computer screen, 2D panel) what is going on.
@@ -1355,8 +1359,53 @@
         }
         if (name && entity._name !== name) { entity._name = name; drawTag(entity, name); }
       }
+      function updateMicButton() {
+        const b = document.getElementById('micToggle');
+        if (b) { b.textContent = micEnabled ? '🎙 MIC ON' : '🎙 MIC OFF'; b.style.background = micEnabled ? '#176b3d' : '#103d2b'; }
+        state.mic = micEnabled; window.dispatchEvent(new CustomEvent('jvr-net', { detail: Object.assign({}, state) }));
+      }
+      function playRemoteAudio(peerId, stream) {
+        let audio = document.getElementById('voice-' + peerId.replace(/[^a-z0-9_-]/gi, ''));
+        if (!audio) { audio = document.createElement('audio'); audio.id = 'voice-' + peerId.replace(/[^a-z0-9_-]/gi, ''); audio.autoplay = true; audio.playsInline = true; audio.style.display = 'none'; document.body.appendChild(audio); }
+        audio.srcObject = stream; audio.play().catch(() => {});
+      }
+      function startVoiceCall(peerId) {
+        if (!peer || !localStream || !micEnabled || voiceCalls.has(peerId)) return;
+        try {
+          const call = peer.call(peerId, localStream);
+          if (!call) return;
+          voiceCalls.set(peerId, call);
+          call.on('stream', stream => playRemoteAudio(peerId, stream));
+          call.on('close', () => voiceCalls.delete(peerId));
+          call.on('error', () => voiceCalls.delete(peerId));
+        } catch (e) { console.warn('Voice call could not start', e); }
+      }
+      async function toggleMic() {
+        if (micEnabled) {
+          micEnabled = false;
+          if (localStream) localStream.getAudioTracks().forEach(t => t.enabled = false);
+          voiceCalls.forEach(call => { try { call.close(); } catch (e) {} }); voiceCalls.clear();
+          updateMicButton(); status('MICROPHONE MUTED'); return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status('MIC NEEDS HTTPS AND A SUPPORTED BROWSER'); return; }
+        try {
+          if (!localStream) localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+          localStream.getAudioTracks().forEach(t => t.enabled = true);
+          micEnabled = true; updateMicButton();
+          connections.forEach(c => { if (c.open) startVoiceCall(c.peer); });
+          status('MICROPHONE ON');
+        } catch (e) { status('MIC PERMISSION DENIED OR UNAVAILABLE'); }
+      }
+      function handleIncomingCall(call) {
+        call.answer(localStream || undefined);
+        call.on('stream', stream => playRemoteAudio(call.peer, stream));
+        call.on('close', () => voiceCalls.delete(call.peer));
+        voiceCalls.set(call.peer, call);
+      }
       function removeConnection(conn) {
         connections = connections.filter(c => c !== conn);
+        const vc = voiceCalls.get(conn.peer); if (vc) { try { vc.close(); } catch (e) {} voiceCalls.delete(conn.peer); }
+        const audio = document.getElementById('voice-' + conn.peer.replace(/[^a-z0-9_-]/gi, '')); if (audio) audio.remove();
         const entity = remotes.get(conn.peer); if (entity) { entity.remove(); remotes.delete(conn.peer); }
         if (!state.hosting && connections.length === 0) {
           state.connected = false; state.room = ''; status('THE HOST LEFT THE ROOM');
@@ -1367,6 +1416,7 @@
           if (!connections.includes(conn)) connections.push(conn);
           if (!state.hosting) { state.connected = true; state.room = room; }
           status('CONNECTED TO ROOM ' + room);
+          if (micEnabled) startVoiceCall(conn.peer);
         });
         conn.on('data', data => {
           // Never trust data from other players: check everything.
@@ -1409,6 +1459,7 @@
           beginSync();
         });
         me.on('connection', attach);
+        me.on('call', handleIncomingCall);
         me.on('error', err => {
           if (peer !== me) return;
           state.connected = false; state.hosting = false; state.room = '';
@@ -1427,6 +1478,7 @@
           if (peer !== me) return;
           const conn = peer.connect('jvr-' + room.toLowerCase(), { reliable: true });
           attach(conn);
+          me.on('call', handleIncomingCall);
           joinTimer = setTimeout(() => { if (!conn.open && peer === me) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000);
           beginSync();
         });
@@ -1445,9 +1497,11 @@
         connections.forEach(c => { try { c.close(); } catch (e) {} }); connections = [];
         remotes.forEach(e => e.remove()); remotes.clear();
         if (old) { try { old.destroy(); } catch (e) {} }
+        voiceCalls.forEach(call => { try { call.close(); } catch (e) {} }); voiceCalls.clear();
+        document.querySelectorAll('audio[id^="voice-"]').forEach(a => a.remove());
         state.connected = false; state.hosting = false; state.room = ''; state.players = 0;
       }
-      return { create, join: (c) => join(c, false), enter, leave, cleanup, state };
+      return { create, join: (c) => join(c, false), enter, leave, cleanup, state, toggleMic, micOn: () => micEnabled };
     })();
 
     /* ------------------------------------------------------------------
@@ -1478,6 +1532,9 @@
 
       const lobbyPanel = document.getElementById('lobbyPanel');
       const openLobby = document.getElementById('openLobby');
+      const micToggle = document.getElementById('micToggle');
+      micToggle.style.display = 'block';
+      micToggle.addEventListener('click', () => { if (window.JungleNet) window.JungleNet.toggleMic(); });
       const roomCode = document.getElementById('roomCode');
       const lobbyMessage = document.getElementById('lobbyMessage');
       document.getElementById('closeLobby').addEventListener('click', () => lobbyPanel.classList.remove('show'));
