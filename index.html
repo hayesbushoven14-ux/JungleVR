@@ -32,80 +32,7 @@
     #enterVR:not(:disabled):hover { background: #a6ffbb; }
     #status { margin: 16px 0 6px; font-size: 14px; min-height: 40px; }
     .hint { margin: 0; font-size: 12px; color: #9be8b4; }
-  </style> 
-<script>
-AFRAME.registerComponent('gorilla-move', {
-  init: function () {
-    this.velocity = new THREE.Vector3();
-    this.previous = {};
-    this.left = document.querySelector('#leftHand');
-    this.right = document.querySelector('#rightHand');
-  },
-
-  tick: function (time, delta) {
-    if (!this.left || !this.right) return;
-
-    const dt = Math.min(delta / 1000, 0.04);
-    if (dt <= 0) return;
-
-    const rig = this.el.object3D;
-    const THREE = AFRAME.THREE;
-
-    const pushHand = (hand, name) => {
-      const pos = hand.object3D.getWorldPosition(
-        new THREE.Vector3()
-      );
-
-      if (!this.previous[name]) {
-        this.previous[name] = pos.clone();
-        return;
-      }
-
-      const old = this.previous[name];
-      this.previous[name] = pos.clone();
-
-      // Detect hands near the ground
-      if (pos.y > 0.5) return;
-
-      const movement = pos.clone().sub(old);
-
-      if (movement.length() > 0.2) return;
-
-      movement.y = 0;
-      movement.negate();
-
-      movement.applyAxisAngle(
-        new THREE.Vector3(0, 1, 0),
-        -rig.rotation.y
-      );
-
-      this.velocity.addScaledVector(movement, 7);
-    };
-
-    pushHand(this.left, 'left');
-    pushHand(this.right, 'right');
-
-    // Gravity and movement
-    this.velocity.y -= 9.8 * dt;
-
-    if (this.velocity.length() > 4) {
-      this.velocity.setLength(4);
-    }
-
-    rig.position.addScaledVector(this.velocity, dt);
-
-    // Ground collision
-    if (rig.position.y < 0) {
-      rig.position.y = 0;
-      this.velocity.y = 0;
-    }
-
-    // Slow down gradually
-    this.velocity.multiplyScalar(Math.exp(-2 * dt));
-  }
-});
-</script>
-
+  </style>
 </head>
 <body>
 
@@ -131,15 +58,18 @@ AFRAME.registerComponent('gorilla-move', {
     <a-entity light="type: directional; color: #fff4d6; intensity: 1.0" position="90 100 -120"></a-entity>
 
     <!-- Player rig: spawns in front of the lobby tree -->
-    <a-entity id="rig" position="0 0 8">
+    <a-entity id="rig" position="0 0 8" gorilla-move>
       <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 1.6 0"></a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #ff7a3d"></a-entity>
       <a-entity id="rightHand" oculus-touch-controls="hand: right; model: false" gorilla-hand="color: #ff7a3d"></a-entity>
     </a-entity>
 
-    <!-- Welcome sign -->
-    <a-text value="Welcome to JungleVR\nSqueeze GRIP or TRIGGER to light up your hands"
-            position="0 2.5 5" align="center" width="4" color="#ffffff"></a-text>
+    <!-- Welcome prompt: pull either trigger to begin -->
+    <a-entity id="welcomePrompt" position="0 2.2 4.5">
+      <a-plane width="4.8" height="1.8" color="#123d2b" opacity="0.92"></a-plane>
+      <a-text value="WELCOME TO JUNGLEVR" position="0 0.35 0.03" align="center" width="5" color="#ffffff"></a-text>
+      <a-text value="PULL A TRIGGER TO START\nMove by pushing your hands on surfaces" position="0 -0.25 0.03" align="center" width="4.5" color="#baffc9"></a-text>
+    </a-entity>
   </a-scene>
 
   <script>
@@ -431,6 +361,132 @@ AFRAME.registerComponent('gorilla-move', {
         };
         ['gripdown', 'triggerdown'].forEach(function (e) { self.el.addEventListener(e, on); });
         ['gripup', 'triggerup'].forEach(function (e) { self.el.addEventListener(e, off); });
+      }
+    });
+
+    /* ------------------------------------------------------------------
+       gorilla-move: Gorilla Tag-style arm locomotion prototype.
+       A hand that is close to a world surface can push the player in the
+       opposite direction of the hand movement. No thumbstick locomotion.
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('gorilla-move', {
+      schema: {
+        pushStrength: { default: 1.0 },
+        maxSpeed: { default: 7.0 },
+        handReach: { default: 0.20 },
+        jumpSpeed: { default: 4.8 }
+      },
+
+      init: function () {
+        const T = AFRAME.THREE;
+        this.velocity = new T.Vector3();
+        this.previousHands = { left: null, right: null };
+        this.jumpCooldown = 0;
+        this.started = false;
+        this.leftHand = this.el.querySelector('#leftHand');
+        this.rightHand = this.el.querySelector('#rightHand');
+        this.welcomePrompt = document.querySelector('#welcomePrompt');
+        this.sceneObject = this.el.sceneEl.object3D;
+        this.raycaster = new T.Raycaster();
+        this.raycaster.near = 0;
+        this.raycaster.far = this.data.handReach + 0.08;
+        this.rayDirections = [
+          new T.Vector3(1, 0, 0), new T.Vector3(-1, 0, 0),
+          new T.Vector3(0, 1, 0), new T.Vector3(0, -1, 0),
+          new T.Vector3(0, 0, 1), new T.Vector3(0, 0, -1)
+        ];
+        const self = this;
+        const begin = function () {
+          if (self.started) return;
+          self.started = true;
+          if (self.welcomePrompt) self.welcomePrompt.setAttribute('visible', false);
+        };
+        [this.leftHand, this.rightHand].forEach(function (hand) {
+          if (!hand) return;
+          hand.addEventListener('triggerdown', begin);
+        });
+      },
+
+      handTouchesWorld: function (handWorld) {
+        const T = AFRAME.THREE;
+        // Cast short rays in six directions around the controller. Ignore
+        // the player's own rig so the hand cannot collide with itself.
+        for (let i = 0; i < this.rayDirections.length; i++) {
+          this.raycaster.set(handWorld, this.rayDirections[i]);
+          const hits = this.raycaster.intersectObject(this.sceneObject, true);
+          for (let j = 0; j < hits.length; j++) {
+            let node = hits[j].object;
+            let belongsToPlayer = false;
+            while (node) {
+              if (node === this.el.object3D) { belongsToPlayer = true; break; }
+              node = node.parent;
+            }
+            if (!belongsToPlayer && hits[j].distance <= this.data.handReach) return true;
+          }
+        }
+        return false;
+      },
+
+      tick: function (time, deltaMs) {
+        if (!this.leftHand || !this.rightHand) return;
+        const dt = Math.min(deltaMs / 1000, 0.04);
+        if (dt <= 0 || !this.started) return;
+
+        const T = AFRAME.THREE;
+        const rig = this.el.object3D;
+        const handDeltas = {};
+        const handPlanted = {};
+
+        const readHand = (hand, name) => {
+          hand.object3D.updateWorldMatrix(true, false);
+          const worldNow = new T.Vector3();
+          hand.object3D.getWorldPosition(worldNow);
+          const previous = this.previousHands[name];
+          this.previousHands[name] = worldNow.clone();
+          if (!previous) return;
+
+          const delta = worldNow.clone().sub(previous);
+          // Ignore tracking reacquisition jumps.
+          if (delta.length() > 0.30) return;
+          handDeltas[name] = delta;
+
+          const touching = this.handTouchesWorld(worldNow);
+          handPlanted[name] = touching;
+
+          // A planted hand acts like a temporary anchor: moving it pushes
+          // the player's body in the opposite direction.
+          if (touching && delta.length() > 0.002) {
+            const push = delta.clone().multiplyScalar(-this.data.pushStrength / dt);
+            this.velocity.add(push);
+          }
+        };
+
+        readHand(this.leftHand, 'left');
+        readHand(this.rightHand, 'right');
+
+        // Two hands pushing down together gives a small jump boost.
+        this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
+        const ld = handDeltas.left, rd = handDeltas.right;
+        if (this.jumpCooldown === 0 && handPlanted.left && handPlanted.right &&
+            ld && rd && ld.y < -0.035 && rd.y < -0.035) {
+          this.velocity.y = Math.max(this.velocity.y, this.data.jumpSpeed);
+          this.jumpCooldown = 0.55;
+        }
+
+        const speed = this.velocity.length();
+        if (speed > this.data.maxSpeed) this.velocity.multiplyScalar(this.data.maxSpeed / speed);
+        this.velocity.y -= 9.8 * dt;
+        rig.position.addScaledVector(this.velocity, dt);
+
+        const floorY = (typeof heightAt === 'function') ? heightAt(rig.position.x, rig.position.z) : 0;
+        if (rig.position.y < floorY) {
+          rig.position.y = floorY;
+          if (this.velocity.y < 0) this.velocity.y = 0;
+        }
+
+        // Momentum fades gently when hands are not pushing.
+        const drag = Math.exp(-1.35 * dt);
+        this.velocity.multiplyScalar(drag);
       }
     });
 
