@@ -87,7 +87,7 @@
     <a-entity light="type: directional; color: #ffe8bd; intensity: 0.85" position="90 100 -120"></a-entity>
 
     <!-- Player rig: starts inside the central tree elevator -->
-    <a-entity id="rig" position="0 0.35 -12" gorilla-move monkey-arms vr-lobby-ui>
+    <a-entity id="rig" position="0 1.0 -12" gorilla-move monkey-arms vr-lobby-ui>
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
       <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0"></a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #956044"></a-entity>
@@ -235,6 +235,7 @@
         // Lobby tree (the treehouse goes on this one)
         const LOBBY = { x: 0, z: -12 };
         addTree(LOBBY.x, LOBBY.z, 18, 2.2, true);
+        trunks.pop(); // Leave the center hollow for the physical elevator cabin.
 
         // Giant ring trees
         for (let i = 0; i < 7; i++) {
@@ -327,12 +328,21 @@
           this.collisionMeshes.push(wall);
         }
         const backWall = new T.Mesh(new T.BoxGeometry(2.55, 3.1, 0.12), wood);
-        backWall.position.set(0, 1.8, LOBBY.z - 1.34);
+        backWall.position.set(0, 1.8, LOBBY.z + 1.34);
         root.add(backWall);
         this.collisionMeshes.push(backWall);
         const liftHeader = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 0.22), darkWood);
-        liftHeader.position.set(0, 3.45, LOBBY.z + 1.28);
+        liftHeader.position.set(0, 3.45, LOBBY.z - 1.28);
         root.add(liftHeader);
+        const liftButtonBase = new T.Mesh(new T.BoxGeometry(0.62, 0.72, 0.16), metal);
+        liftButtonBase.position.set(0, 1.55, LOBBY.z - 1.18);
+        root.add(liftButtonBase);
+        const liftButton = new T.Mesh(new T.CylinderGeometry(0.19, 0.19, 0.12, 16),
+          new T.MeshStandardMaterial({ color: '#7cff9b', emissive: '#1c6b3d' }));
+        liftButton.rotation.x = Math.PI / 2;
+        liftButton.position.set(0, 1.58, LOBBY.z - 1.075);
+        root.add(liftButton);
+        this.elevatorButtonPosition = new T.Vector3(0, 1.58, LOBBY.z - 1.075);
 
         // Plank details across the floor.
         for (let i = -4; i <= 4; i++) {
@@ -592,13 +602,9 @@
         this.origin = new T.Vector3();
         this.direction = new T.Vector3();
         this.message = 'Choose CREATE or type a code to JOIN';
-        this.elevatorMode = true;
-        this.buildElevatorPanel();
+        this.elevatorMode = false;
         this.build();
-        this.standardObjects = this.group.children.filter(child => child !== this.elevatorGroup);
-        this.standardObjects.forEach(child => { child.visible = false; });
-        this.group.visible = true;
-        this.elevatorGroup.visible = true;
+        this.group.visible = false;
         const self = this;
         ['#leftHand', '#rightHand'].forEach(function (selector) {
           const hand = self.el.querySelector(selector);
@@ -705,11 +711,9 @@
         (this.standardObjects || []).forEach(child => { child.visible = true; });
       },
       openElevator: function () {
-        this.visible = true;
-        this.group.visible = true;
-        this.elevatorMode = true;
-        if (this.elevatorGroup) this.elevatorGroup.visible = true;
-        (this.standardObjects || []).forEach(child => { child.visible = false; });
+        this.visible = false;
+        this.group.visible = false;
+        this.elevatorMode = false;
       },
       close: function () { this.visible = false; this.group.visible = false; },
       handleTrigger: function (hand) {
@@ -720,19 +724,6 @@
         const hits = this.raycaster.intersectObjects(this.targets, false);
         if (!hits.length) return;
         const action = hits[0].object.userData.uiAction;
-        if (action === 'elevator-open') {
-          this.el.object3D.position.set(0, 6.25, -6.8);
-          const mover = this.el.components['gorilla-move'];
-          if (mover) {
-            mover.velocity.set(0, 0, 0);
-            mover.started = true;
-            mover.previousHands.left = null;
-            mover.previousHands.right = null;
-            if (mover.welcomePrompt) mover.welcomePrompt.setAttribute('visible', false);
-          }
-          this.close();
-          return;
-        }
         if (action && action.indexOf('key:') === 0) {
           if (this.code.length < 6) this.code += action.slice(4);
           this.message = 'Enter six digits, then JOIN';
@@ -787,8 +778,23 @@
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', function () {
-            const ui = self.el.components['vr-lobby-ui'];
-            if (ui && ui.elevatorMode) return;
+            const world = self.worldComponent;
+            const buttonPos = world && world.elevatorButtonPosition;
+            if (buttonPos) {
+              const handPos = new AFRAME.THREE.Vector3();
+              hand.object3D.getWorldPosition(handPos);
+              if (handPos.distanceTo(buttonPos) < 0.48 &&
+                  Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
+                  self.el.object3D.position.y < 2.5) {
+                self.el.object3D.position.set(0, 6.25, -6.8);
+                self.velocity.set(0, 0, 0);
+                self.started = true;
+                self.previousHands.left = null;
+                self.previousHands.right = null;
+                if (self.welcomePrompt) self.welcomePrompt.setAttribute('visible', false);
+                return;
+              }
+            }
             const rigPos = self.el.object3D.position;
             const nearComputer = Math.hypot(rigPos.x, rigPos.z + 17.0) < 3.2 &&
               rigPos.y > 5.0 && rigPos.y < 9.5;
@@ -816,7 +822,7 @@
         this.started = true;
         // Stay inside the elevator until the OPEN button is pressed.
         const rigPosition = this.el.object3D.position;
-        rigPosition.set(0, 0.35, -12);
+        rigPosition.set(0, 1.0, -12);
         this.velocity.set(0, 0, 0);
         this.previousHands.left = null;
         this.previousHands.right = null;
