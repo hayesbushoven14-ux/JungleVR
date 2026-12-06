@@ -373,7 +373,7 @@
       schema: {
         pushStrength: { default: 1.0 },
         maxSpeed: { default: 7.0 },
-        handReach: { default: 0.20 },
+        handReach: { default: 0.55 },
         jumpSpeed: { default: 4.8 }
       },
 
@@ -450,11 +450,16 @@
           if (delta.length() > 0.30) return;
           handDeltas[name] = delta;
 
-          const touching = this.handTouchesWorld(worldNow);
+          // Ground contact is checked directly as well as by raycasting.
+          // The larger tolerance makes floor pushes practical with Quest controllers.
+          const floorY = (typeof heightAt === 'function') ? heightAt(worldNow.x, worldNow.z) : 0;
+          const touchingGround = worldNow.y <= floorY + 0.55;
+          const touchingSurface = this.handTouchesWorld(worldNow);
+          const touching = touchingGround || touchingSurface;
           handPlanted[name] = touching;
 
           // A planted hand acts like a temporary anchor: moving it pushes
-          // the player's body in the opposite direction.
+          // the player's body in the opposite direction. Ignore tiny tracking noise.
           if (touching && delta.length() > 0.002) {
             const push = delta.clone().multiplyScalar(-this.data.pushStrength / dt);
             this.velocity.add(push);
