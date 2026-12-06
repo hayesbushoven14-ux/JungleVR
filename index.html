@@ -32,7 +32,80 @@
     #enterVR:not(:disabled):hover { background: #a6ffbb; }
     #status { margin: 16px 0 6px; font-size: 14px; min-height: 40px; }
     .hint { margin: 0; font-size: 12px; color: #9be8b4; }
-  </style>
+  </style> 
+<script>
+AFRAME.registerComponent('gorilla-move', {
+  init: function () {
+    this.velocity = new THREE.Vector3();
+    this.previous = {};
+    this.left = document.querySelector('#leftHand');
+    this.right = document.querySelector('#rightHand');
+  },
+
+  tick: function (time, delta) {
+    if (!this.left || !this.right) return;
+
+    const dt = Math.min(delta / 1000, 0.04);
+    if (dt <= 0) return;
+
+    const rig = this.el.object3D;
+    const THREE = AFRAME.THREE;
+
+    const pushHand = (hand, name) => {
+      const pos = hand.object3D.getWorldPosition(
+        new THREE.Vector3()
+      );
+
+      if (!this.previous[name]) {
+        this.previous[name] = pos.clone();
+        return;
+      }
+
+      const old = this.previous[name];
+      this.previous[name] = pos.clone();
+
+      // Detect hands near the ground
+      if (pos.y > 0.5) return;
+
+      const movement = pos.clone().sub(old);
+
+      if (movement.length() > 0.2) return;
+
+      movement.y = 0;
+      movement.negate();
+
+      movement.applyAxisAngle(
+        new THREE.Vector3(0, 1, 0),
+        -rig.rotation.y
+      );
+
+      this.velocity.addScaledVector(movement, 7);
+    };
+
+    pushHand(this.left, 'left');
+    pushHand(this.right, 'right');
+
+    // Gravity and movement
+    this.velocity.y -= 9.8 * dt;
+
+    if (this.velocity.length() > 4) {
+      this.velocity.setLength(4);
+    }
+
+    rig.position.addScaledVector(this.velocity, dt);
+
+    // Ground collision
+    if (rig.position.y < 0) {
+      rig.position.y = 0;
+      this.velocity.y = 0;
+    }
+
+    // Slow down gradually
+    this.velocity.multiplyScalar(Math.exp(-2 * dt));
+  }
+});
+</script>
+
 </head>
 <body>
 
