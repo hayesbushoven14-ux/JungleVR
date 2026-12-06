@@ -334,15 +334,28 @@
         const liftHeader = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 0.22), darkWood);
         liftHeader.position.set(0, 3.45, LOBBY.z - 1.28);
         root.add(liftHeader);
-        const liftButtonBase = new T.Mesh(new T.BoxGeometry(0.62, 0.72, 0.16), metal);
-        liftButtonBase.position.set(0, 1.55, LOBBY.z - 1.18);
+
+        // A plain wooden exit door: no labels, handles, or controls on its face.
+        // It swings aside when the elevator button is pressed.
+        const doorPivot = new T.Group();
+        doorPivot.position.set(-1.27, 1.78, LOBBY.z - 1.30);
+        root.add(doorPivot);
+        const liftDoor = new T.Mesh(new T.BoxGeometry(2.48, 2.95, 0.13), wood);
+        liftDoor.position.set(1.24, 0, 0);
+        doorPivot.add(liftDoor);
+        this.elevatorDoor = doorPivot;
+        this.elevatorDoorLeaf = liftDoor;
+
+        // Put the only control on the inside of the right-hand wall.
+        const liftButtonBase = new T.Mesh(new T.BoxGeometry(0.16, 0.72, 0.62), metal);
+        liftButtonBase.position.set(1.245, 1.55, LOBBY.z - 0.25);
         root.add(liftButtonBase);
-        const liftButton = new T.Mesh(new T.CylinderGeometry(0.19, 0.19, 0.12, 16),
+        const liftButton = new T.Mesh(new T.CylinderGeometry(0.19, 0.19, 0.14, 16),
           new T.MeshStandardMaterial({ color: '#7cff9b', emissive: '#1c6b3d' }));
-        liftButton.rotation.x = Math.PI / 2;
-        liftButton.position.set(0, 1.58, LOBBY.z - 1.075);
+        liftButton.rotation.z = Math.PI / 2;
+        liftButton.position.set(1.13, 1.58, LOBBY.z - 0.25);
         root.add(liftButton);
-        this.elevatorButtonPosition = new T.Vector3(0, 1.58, LOBBY.z - 1.075);
+        this.elevatorButtonPosition = new T.Vector3(1.13, 1.58, LOBBY.z - 0.25);
 
         // Plank details across the floor.
         for (let i = -4; i <= 4; i++) {
@@ -788,9 +801,11 @@
               const handPos = new AFRAME.THREE.Vector3();
               hand.object3D.updateWorldMatrix(true, false);
               hand.object3D.getWorldPosition(handPos);
-              if (handPos.distanceTo(buttonPos) < 0.78 &&
-                  Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
-                  self.el.object3D.position.y < 2.5) {
+              const rigInsideLift = Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
+                self.el.object3D.position.y < 2.5;
+              if (rigInsideLift && handPos.distanceTo(buttonPos) < 1.15) {
+                // Swing the plain door out of the way, then carry the player to the deck.
+                if (world.elevatorDoor) world.elevatorDoor.rotation.y = -1.45;
                 self.el.object3D.position.set(0, 6.25, -6.8);
                 self.velocity.set(0, 0, 0);
                 self.started = true;
