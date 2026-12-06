@@ -138,6 +138,7 @@
       init: function () {
         const T = AFRAME.THREE;
         const root = this.el.object3D;
+        this.collisionMeshes = [];
         const rng = mulberry32(20261206);
         const pick = (arr) => arr[Math.floor(rng() * arr.length)];
         const dummy = new T.Object3D();
@@ -304,6 +305,7 @@
         const platform = new T.Mesh(new T.CylinderGeometry(6, 6, 0.5, 10), wood);
         platform.position.set(LOBBY.x, PY, LOBBY.z);
         root.add(platform);
+        this.collisionMeshes.push(platform);
 
         // Plank details across the floor.
         for (let i = -4; i <= 4; i++) {
@@ -319,11 +321,13 @@
           const post = new T.Mesh(new T.BoxGeometry(0.22, 1.3, 0.22), darkWood);
           post.position.set(LOBBY.x + Math.cos(a) * 5.7, PY + 0.9, LOBBY.z + Math.sin(a) * 5.7);
           root.add(post);
+          this.collisionMeshes.push(post);
         }
         const rail = new T.Mesh(new T.CylinderGeometry(0.13, 0.13, 10.8, 6), wood);
         rail.rotation.z = Math.PI / 2;
         rail.position.set(0, PY + 1.5, LOBBY.z);
         root.add(rail);
+        this.collisionMeshes.push(rail);
 
         // Roof supports and a cozy roof.
         for (let i = 0; i < 4; i++) {
@@ -370,7 +374,7 @@
         ctx.font = 'bold 28px Arial'; ctx.fillStyle = '#ffffff';
         ctx.fillText('LOBBY COMPUTER', 256, 132);
         ctx.font = '22px Arial'; ctx.fillStyle = '#baffc9';
-        ctx.fillText('Create or enter a room code', 256, 185);
+        ctx.fillText('Press TRIGGER nearby to open', 256, 185);
         const tex = new T.CanvasTexture(titleCanvas);
         const display = new T.Mesh(new T.PlaneGeometry(1.72, 0.88),
           new T.MeshBasicMaterial({ map: tex }));
@@ -559,7 +563,8 @@
         this.leftHand = this.el.querySelector('#leftHand');
         this.rightHand = this.el.querySelector('#rightHand');
         this.welcomePrompt = document.querySelector('#welcomePrompt');
-        this.sceneObject = this.el.sceneEl.object3D;
+        const worldEntity = document.querySelector('[jungle-world]');
+        this.worldComponent = worldEntity && worldEntity.components['jungle-world'];
         this.raycaster = new T.Raycaster();
         this.raycaster.near = 0;
         this.raycaster.far = this.data.handReach + 0.08;
@@ -574,8 +579,24 @@
         };
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
-          hand.addEventListener('triggerdown', begin);
+          hand.addEventListener('triggerdown', function () {
+            const rigPos = self.el.object3D.position;
+            const nearComputer = Math.hypot(rigPos.x, rigPos.z + 17.0) < 3.2 &&
+              rigPos.y > 5.0 && rigPos.y < 9.5;
+            if (nearComputer) {
+              const panel = document.getElementById('lobbyPanel');
+              if (panel) panel.classList.add('show');
+            } else {
+              begin();
+            }
+          });
         });
+      },
+
+      floorHeightAt: function (x, z) {
+        // Treehouse deck top is y=6.25; elsewhere use the natural jungle terrain.
+        const onDeck = Math.hypot(x, z + 12) <= 5.65;
+        return onDeck ? 6.25 : heightAt(x, z);
       },
 
       startGame: function (forceRestart) {
@@ -600,7 +621,9 @@
         // the player's own rig so the hand cannot collide with itself.
         for (let i = 0; i < this.rayDirections.length; i++) {
           this.raycaster.set(handWorld, this.rayDirections[i]);
-          const hits = this.raycaster.intersectObject(this.sceneObject, true);
+          const colliders = this.worldComponent ? this.worldComponent.collisionMeshes : [];
+          if (!colliders.length) continue;
+          const hits = this.raycaster.intersectObjects(colliders, false);
           for (let j = 0; j < hits.length; j++) {
             let node = hits[j].object;
             let belongsToPlayer = false;
@@ -639,7 +662,7 @@
 
           // Ground contact is checked directly as well as by raycasting.
           // The larger tolerance makes floor pushes practical with Quest controllers.
-          const floorY = (typeof heightAt === 'function') ? heightAt(worldNow.x, worldNow.z) : 0;
+          const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
           const touchingGround = worldNow.y <= floorY + 0.85;
           const touchingSurface = this.handTouchesWorld(worldNow);
           const touching = touchingGround || touchingSurface;
@@ -670,7 +693,7 @@
         this.velocity.y -= 9.8 * dt;
         rig.position.addScaledVector(this.velocity, dt);
 
-        const floorY = (typeof heightAt === 'function') ? heightAt(rig.position.x, rig.position.z) : 0;
+        const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) {
           rig.position.y = floorY;
           if (this.velocity.y < 0) this.velocity.y = 0;
@@ -714,6 +737,10 @@
       const lobbyMessage = document.getElementById('lobbyMessage');
       document.getElementById('closeLobby').addEventListener('click', () => lobbyPanel.classList.remove('show'));
       openLobby.addEventListener('click', () => lobbyPanel.classList.add('show'));
+      window.addEventListener('keydown', (event) => {
+        if (event.key.toLowerCase() === 'e') lobbyPanel.classList.add('show');
+        if (event.key === 'Escape') lobbyPanel.classList.remove('show');
+      });
       document.getElementById('createRoom').addEventListener('click', () => {
         const code = Math.random().toString(36).slice(2, 8).toUpperCase();
         roomCode.value = code;
