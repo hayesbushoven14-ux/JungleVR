@@ -5,6 +5,7 @@
   <title>JungleVR</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- A-Frame: local copy first (aframe.min.js must sit next to this file), CDN as backup -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <script src="aframe.min.js"></script>
   <script>
     if (typeof AFRAME === 'undefined') {
@@ -58,8 +59,8 @@
       <button id="createRoom">Create Room</button>
       <button id="joinRoom">Join Room</button>
     </div>
-    <p id="lobbyMessage">Lobby interface preview — online multiplayer is not connected yet.</p>
-    <p class="prototypeNote">Your room code is only a local demo until the multiplayer server is added.</p>
+    <p id="lobbyMessage">Create a room, then share its six-digit code with a friend.</p>
+    <p class="prototypeNote">Players connect through PeerJS. Both players need an internet connection.</p>
     <button id="closeLobby">Close</button>
   </div>
 
@@ -750,11 +751,11 @@
           this.message = 'Last digit removed';
         } else if (action === 'create') {
           this.code = String(Math.floor(100000 + Math.random() * 900000));
-          this.message = 'Demo code created - server needed';
+          if (window.JungleNet) window.JungleNet.create();
+          this.message = 'CREATING ROOM';
         } else if (action === 'join') {
-          this.message = this.code.length === 6
-            ? 'Demo only - online server not connected'
-            : 'Enter a six-digit code first';
+          if (this.code.length === 6 && window.JungleNet) { window.JungleNet.join(this.code); this.message = 'JOINING ROOM'; }
+          else this.message = 'ENTER SIX DIGITS FIRST';
         } else if (action === 'close') {
           this.close();
         }
@@ -785,11 +786,8 @@
         this.raycaster = new T.Raycaster();
         this.raycaster.near = 0;
         this.raycaster.far = this.data.handReach + 0.08;
-        this.rayDirections = [
-          new T.Vector3(1, 0, 0), new T.Vector3(-1, 0, 0),
-          new T.Vector3(0, 1, 0), new T.Vector3(0, -1, 0),
-          new T.Vector3(0, 0, 1), new T.Vector3(0, 0, -1)
-        ];
+        this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
+        this.collisionFrame = 0;
         const self = this;
         const begin = function () {
           self.startGame();
@@ -802,8 +800,18 @@
             const worldEntity = document.querySelector('[jungle-world]');
             const world = worldEntity && worldEntity.components['jungle-world'];
             self.worldComponent = world || self.worldComponent;
-            const rigInsideLift = Math.hypot(self.el.object3D.position.x, self.el.object3D.position.z + 12) < 2.0 &&
-              self.el.object3D.position.y < 2.5;
+            const playerPos = self.el.object3D.position;
+            const rigInsideLift = Math.hypot(playerPos.x, playerPos.z + 12) < 2.0 && playerPos.y < 2.5;
+            const atLiftLanding = Math.hypot(playerPos.x, playerPos.z + 6.8) < 2.0 && playerPos.y > 5.4 && playerPos.y < 8.5;
+            if (self.started && atLiftLanding && !self.elevatorRideInProgress) {
+              self.elevatorRideInProgress = true;
+              self.velocity.set(0,0,0);
+              self.el.object3D.position.set(0,1.0,-12);
+              self.previousHands.left = null; self.previousHands.right = null;
+              if (world && world.elevatorDoor) world.elevatorDoor.rotation.y = 0;
+              setTimeout(() => { self.elevatorRideInProgress = false; }, 500);
+              return;
+            }
             // The side-mounted green button is the elevator control. To avoid
             // fragile controller-position tracking on different Quest versions,
             // any trigger press while inside the cabin activates that button.
@@ -910,7 +918,7 @@
           // The larger tolerance makes floor pushes practical with Quest controllers.
           const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
           const touchingGround = worldNow.y <= floorY + 0.85;
-          const touchingSurface = this.handTouchesWorld(worldNow);
+          const touchingSurface = (++this.collisionFrame % 3 === 0) ? this.handTouchesWorld(worldNow) : false;
           const touching = touchingGround || touchingSurface;
           handPlanted[name] = touching;
 
@@ -952,6 +960,83 @@
     });
 
     /* ------------------------------------------------------------------
+       Lightweight peer-to-peer room networking. PeerJS provides signaling;
+       movement is sent directly between players. No account or API key needed.
+    ------------------------------------------------------------------ */
+    window.JungleNet = (function () {
+      let peer = null, connections = [], room = '', syncTimer = null;
+      const remotes = new Map();
+      const scene = document.querySelector('a-scene');
+      const rig = document.querySelector('#rig');
+      const status = (msg) => {
+        const el = document.getElementById('lobbyMessage'); if (el) el.textContent = msg;
+        const comp = rig && rig.components['vr-lobby-ui'];
+        if (comp) { comp.message = msg.toUpperCase().slice(0,25); comp.updateLabels(); }
+      };
+      function makeRemote(id) {
+        let entity = remotes.get(id); if (entity) return entity;
+        entity = document.createElement('a-entity');
+        entity.setAttribute('position', '0 0 0');
+        const body = document.createElement('a-sphere');
+        body.setAttribute('radius', '0.34'); body.setAttribute('color', '#d88a54');
+        body.setAttribute('position', '0 1.25 0'); entity.appendChild(body);
+        const head = document.createElement('a-sphere');
+        head.setAttribute('radius', '0.27'); head.setAttribute('color', '#a96842');
+        head.setAttribute('position', '0 1.78 0'); entity.appendChild(head);
+        const eye1 = document.createElement('a-sphere'); eye1.setAttribute('radius','.035'); eye1.setAttribute('color','#111'); eye1.setAttribute('position','-.09 1.81 -.23'); entity.appendChild(eye1);
+        const eye2 = eye1.cloneNode(); eye2.setAttribute('position','.09 1.81 -.23'); entity.appendChild(eye2);
+        scene.appendChild(entity); remotes.set(id, entity); return entity;
+      }
+      function removeConnection(conn) {
+        connections = connections.filter(c => c !== conn);
+        const entity = remotes.get(conn.peer); if (entity) { entity.remove(); remotes.delete(conn.peer); }
+      }
+      function attach(conn) {
+        conn.on('open', () => { if (!connections.includes(conn)) connections.push(conn); status('CONNECTED TO ROOM ' + room); });
+        conn.on('data', data => {
+          if (!data || data.type !== 'pos' || !Array.isArray(data.p)) return;
+          const avatar = makeRemote(conn.peer);
+          avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
+          avatar.object3D.rotation.y = Number(data.r) || 0;
+        });
+        conn.on('close', () => removeConnection(conn));
+        conn.on('error', () => removeConnection(conn));
+      }
+      function beginSync() {
+        if (syncTimer) clearInterval(syncTimer);
+        syncTimer = setInterval(() => {
+          if (!rig || !connections.length) return;
+          const p = rig.object3D.position, r = rig.object3D.rotation.y;
+          const packet = {type:'pos', p:[p.x,p.y,p.z], r};
+          connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch(e) {} } });
+        }, 100);
+      }
+      function create() {
+        if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
+        cleanup(); room = String(Math.floor(100000 + Math.random()*900000));
+        peer = new Peer('jvr-' + room);
+        peer.on('open', () => { document.getElementById('roomCode').value = room; status('ROOM ' + room + ' READY - SHARE THE CODE'); beginSync(); });
+        peer.on('connection', attach);
+        peer.on('error', err => status(err.type === 'unavailable-id' ? 'ROOM CODE BUSY - CREATE AGAIN' : 'NETWORK ERROR: ' + err.type));
+      }
+      function join(code) {
+        if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
+        code = String(code || '').replace(/\D/g,'').slice(0,6);
+        if (code.length !== 6) { status('ENTER A SIX-DIGIT ROOM CODE'); return; }
+        cleanup(); room = code; peer = new Peer();
+        peer.on('open', () => { const conn = peer.connect('jvr-' + room, { reliable:true }); attach(conn); setTimeout(() => { if (!conn.open) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000); beginSync(); });
+        peer.on('error', err => status('NETWORK ERROR: ' + err.type));
+      }
+      function cleanup() {
+        if (syncTimer) clearInterval(syncTimer); syncTimer = null;
+        connections.forEach(c => { try { c.close(); } catch(e) {} }); connections = [];
+        remotes.forEach(e => e.remove()); remotes.clear();
+        if (peer) { try { peer.destroy(); } catch(e) {} } peer = null;
+      }
+      return {create, join, cleanup};
+    })();
+
+    /* ------------------------------------------------------------------
        Enter VR button + status text
     ------------------------------------------------------------------ */
     (function () {
@@ -988,15 +1073,10 @@
         if (event.key === 'Escape') lobbyPanel.classList.remove('show');
       });
       document.getElementById('createRoom').addEventListener('click', () => {
-        const code = Math.random().toString(36).slice(2, 8).toUpperCase();
-        roomCode.value = code;
-        lobbyMessage.textContent = 'Demo room ' + code + ' created on this device. Online friends cannot join until multiplayer is connected.';
+        if (window.JungleNet) window.JungleNet.create();
       });
       document.getElementById('joinRoom').addEventListener('click', () => {
-        const code = roomCode.value.trim().toUpperCase();
-        lobbyMessage.textContent = code
-          ? 'Code ' + code + ' entered. This is a local preview; online joining is coming in the multiplayer update.'
-          : 'Type a room code first.';
+        if (window.JungleNet) window.JungleNet.join(roomCode.value);
       });
       openLobby.style.display = 'block';
 
@@ -1033,6 +1113,7 @@
         setup();
       });
 
+      window.addEventListener('beforeunload', () => { if (window.JungleNet) window.JungleNet.cleanup(); });
       if (scene.hasLoaded) setup(); else scene.addEventListener('loaded', setup);
     })();
   </script>
