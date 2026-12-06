@@ -87,8 +87,8 @@
     <a-entity light="type: hemisphere; color: #e9f3df; groundColor: #344b32; intensity: 0.95"></a-entity>
     <a-entity light="type: directional; color: #ffe8bd; intensity: 0.85" position="90 100 -120"></a-entity>
 
-    <!-- Player rig: starts inside the central tree elevator -->
-    <a-entity id="rig" position="0 1.0 -12" gorilla-move monkey-arms vr-lobby-ui>
+    <!-- Player rig: starts on the treehouse lobby deck -->
+    <a-entity id="rig" position="0 6.25 -12" gorilla-move monkey-arms vr-lobby-ui>
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
       <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0"></a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #956044"></a-entity>
@@ -239,7 +239,7 @@
         // Lobby tree (the treehouse goes on this one)
         const LOBBY = { x: 0, z: -12 };
         addTree(LOBBY.x, LOBBY.z, 18, 2.2, true);
-        trunks.pop(); // Leave the center hollow for the physical elevator cabin.
+        trunks.pop(); // Keep the center of the treehouse clear for the lobby.
 
         // Giant ring trees
         for (let i = 0; i < 7; i++) {
@@ -267,7 +267,7 @@
         trunkGeo.translate(0, 0.5, 0);
         makeInstanced(trunkGeo, flatMat(), trunks);
         // Simple low-cost trunk colliders for player-body movement. The hollow
-        // central lobby tree is deliberately excluded so it cannot block the lift.
+        // central lobby tree is deliberately excluded so it cannot block the lobby.
         this.treeObstacles = placed.filter(p => Math.hypot(p.x - LOBBY.x, p.z - LOBBY.z) > 10)
           .map(p => ({ x: p.x, z: p.z, r: Math.max(0.42, p.r * 0.42) }));
         makeInstanced(new T.IcosahedronGeometry(1, 1), flatMat(), canopies);
@@ -315,68 +315,7 @@
         platform.position.set(LOBBY.x, PY, LOBBY.z);
         root.add(platform);
 
-        // Central elevator cabin inside the lobby tree, with an open front.
-        const liftFloor = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 2.8), darkWood);
-        liftFloor.position.set(0, 0.18, LOBBY.z);
-        root.add(liftFloor);
-        // The floor is handled by floorHeightAt; do not ray-collide hands with it.
-        for (const x of [-1.28, 1.28]) {
-          for (const z of [-1.28, 1.28]) {
-            const post = new T.Mesh(new T.BoxGeometry(0.18, 3.4, 0.18), metal);
-            post.position.set(x, 1.85, LOBBY.z + z);
-            root.add(post);
-            // Visual post only; handled by cabin boundary checks.
-          }
-        }
-        for (const side of [-1, 1]) {
-          const wall = new T.Mesh(new T.BoxGeometry(0.12, 3.1, 2.45), wood);
-          wall.position.set(side * 1.34, 1.8, LOBBY.z);
-          root.add(wall);
-          // Visual wall only; handled by cabin boundary checks.
-        }
-        const backWall = new T.Mesh(new T.BoxGeometry(2.55, 3.1, 0.12), wood);
-        backWall.position.set(0, 1.8, LOBBY.z + 1.34);
-        root.add(backWall);
-        // Visual wall only; handled by cabin boundary checks.
-        const liftHeader = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 0.22), darkWood);
-        liftHeader.position.set(0, 3.45, LOBBY.z - 1.28);
-        root.add(liftHeader);
-        // Solid roof over the elevator cabin.
-        const liftRoof = new T.Mesh(new T.BoxGeometry(2.8, 0.18, 2.8), darkWood);
-        liftRoof.position.set(0, 3.52, LOBBY.z);
-        root.add(liftRoof);
-
-        // A plain wooden exit door: no labels, handles, or controls on its face.
-        // It swings aside when the elevator button is pressed.
-        const doorPivot = new T.Group();
-        doorPivot.position.set(-1.27, 1.78, LOBBY.z - 1.30);
-        root.add(doorPivot);
-        const liftDoor = new T.Mesh(new T.BoxGeometry(2.48, 2.95, 0.13), wood);
-        liftDoor.position.set(1.24, 0, 0);
-        doorPivot.add(liftDoor);
-        this.elevatorDoor = doorPivot;
-        this.elevatorDoorLeaf = liftDoor;
-        // Start with the cabin entrance clear so the player is never trapped.
-        doorPivot.rotation.y = -1.45;
-
-        // Put the only control on the inside of the right-hand wall.
-        const liftButtonBase = new T.Mesh(new T.BoxGeometry(0.72, 0.72, 0.12), metal);
-        liftButtonBase.position.set(0, 1.55, LOBBY.z - 1.18);
-        root.add(liftButtonBase);
-        const liftButton = new T.Mesh(new T.CylinderGeometry(0.23, 0.23, 0.14, 20),
-          new T.MeshStandardMaterial({ color: '#7cff9b', emissive: '#1c6b3d' }));
-        liftButton.rotation.x = Math.PI / 2;
-        liftButton.position.set(0, 1.58, LOBBY.z - 1.12);
-        root.add(liftButton);
-        this.elevatorButtonPosition = liftButton.position.clone();
-        liftButton.userData.jvAction = 'elevator-up';
-        this.interactionMeshes.push(liftButton);
-        // Physical CALL button on the treehouse landing beside the elevator entrance.
-        const callBase = new T.Mesh(new T.BoxGeometry(0.62,0.78,0.18), metal);
-        callBase.position.set(1.95, PY+1.05, -6.85); root.add(callBase);
-        const callButton = new T.Mesh(new T.CylinderGeometry(0.19,0.19,0.12,16), new T.MeshStandardMaterial({color:'#ffcf55',emissive:'#684b12'}));
-        callButton.position.set(1.95, PY+1.08, -6.72); callButton.rotation.x=Math.PI/2; root.add(callButton);
-        callButton.userData.jvAction='elevator-call'; this.interactionMeshes.push(callButton);
+        // Open central treehouse lobby with a clear central floor.
 
         // Plank details across the floor.
         for (let i = -4; i <= 4; i++) {
@@ -454,6 +393,19 @@
         const ec=enterCanvas.getContext('2d'); ec.fillStyle='#176b3d'; ec.fillRect(0,0,128,128); ec.fillStyle='white'; ec.font='bold 34px Arial'; ec.textAlign='center'; ec.textBaseline='middle'; ec.fillText('ENTER',64,64);
         const enterCap=new T.Mesh(new T.PlaneGeometry(0.25,0.075),new T.MeshBasicMaterial({map:new T.CanvasTexture(enterCanvas),side:T.DoubleSide}));
         enterCap.rotation.x=-Math.PI/2; enterCap.position.y=0.041; enterKey.add(enterCap);
+        // Separate physical CREATE and JOIN buttons; both are trigger-pressable.
+        const addActionKey = (label, action, x, z, color) => {
+          const key = new T.Mesh(new T.BoxGeometry(0.42,0.075,0.12), new T.MeshStandardMaterial({color}));
+          key.position.set(x,0.075,z); key.userData.jvAction=action; key.userData.restY=0.075;
+          keyboard.add(key); this.interactionMeshes.push(key); this.keyboardKeys.push(key);
+          const cv=document.createElement('canvas'); cv.width=256; cv.height=128;
+          const cx=cv.getContext('2d'); cx.fillStyle='#174b31'; cx.fillRect(0,0,256,128);
+          cx.fillStyle='#fff'; cx.font='bold 38px Arial'; cx.textAlign='center'; cx.textBaseline='middle'; cx.fillText(label,128,66);
+          const face=new T.Mesh(new T.PlaneGeometry(0.38,0.09),new T.MeshBasicMaterial({map:new T.CanvasTexture(cv),side:T.DoubleSide}));
+          face.rotation.x=-Math.PI/2; face.position.y=0.041; key.add(face);
+        };
+        addActionKey('CREATE','computer-create',-0.43,0.36,'#7cff9b');
+        addActionKey('JOIN','computer-join',0.05,0.36,'#62c8ff');
         const screenCanvas = document.createElement('canvas'); screenCanvas.width=512; screenCanvas.height=256;
         const sc = screenCanvas.getContext('2d'); sc.fillStyle='#103d2b'; sc.fillRect(0,0,512,256);
         sc.fillStyle='#baffc9'; sc.font='bold 32px Arial'; sc.textAlign='center'; sc.fillText('JUNGLEVR COMPUTER',256,60);
@@ -542,9 +494,10 @@
       updateComputerScreen: function () {
         if (!this.computerScreenContext || !this.computerScreenTexture) return;
         const c=this.computerScreenContext; c.fillStyle='#103d2b'; c.fillRect(0,0,512,256);
-        c.textAlign='center'; c.fillStyle='#baffc9'; c.font='bold 32px Arial'; c.fillText('JUNGLEVR COMPUTER',256,60);
-        c.fillStyle='#ffffff'; c.font='bold 38px Arial'; c.fillText(this.computerInput || 'ROOM CODE: ------',256,140);
-        c.fillStyle='#9cffb5'; c.font='20px Arial'; c.fillText('Press ENTER to continue',256,205);
+        c.textAlign='center'; c.fillStyle='#baffc9'; c.font='bold 30px Arial'; c.fillText('JUNGLEVR ROOM COMPUTER',256,48);
+        c.fillStyle='#9cffb5'; c.font='20px Arial'; c.fillText('TYPE A CUSTOM ROOM CODE',256,91);
+        c.fillStyle='#ffffff'; c.font='bold 42px monospace'; c.fillText(this.computerInput || '________',256,151);
+        c.fillStyle='#9cffb5'; c.font='18px Arial'; c.fillText('CREATE = HOST   |   JOIN = ENTER',256,207);
         this.computerScreenTexture.needsUpdate=true;
       }
     });
@@ -681,7 +634,6 @@
         this.origin = new T.Vector3();
         this.direction = new T.Vector3();
         this.message = 'AIM A CONTROLLER AT A KEY AND PULL TRIGGER';
-        this.elevatorMode = false;
         this.build();
         this.group.visible = false;
         const self = this;
@@ -690,37 +642,6 @@
           if (!hand) return;
           hand.addEventListener('triggerdown', function () { self.handleTrigger(hand); });
         });
-      },
-      buildElevatorPanel: function () {
-        const T = AFRAME.THREE;
-        this.elevatorGroup = new T.Group();
-        this.elevatorGroup.position.set(0, 0, -1.55);
-        this.group.add(this.elevatorGroup);
-        const canvas = document.createElement('canvas');
-        canvas.width = 512; canvas.height = 220;
-        const c = canvas.getContext('2d');
-        c.fillStyle = '#103d2b'; c.fillRect(0, 0, 512, 220);
-        c.fillStyle = '#baffc9'; c.textAlign = 'center';
-        c.font = 'bold 42px Arial'; c.fillText('TREEHOUSE ELEVATOR', 256, 65);
-        c.font = '26px Arial'; c.fillStyle = '#ffffff';
-        c.fillText('Press OPEN to ride up', 256, 112);
-        const title = new T.Mesh(new T.PlaneGeometry(0.9, 0.38),
-          new T.MeshBasicMaterial({ map: new T.CanvasTexture(canvas) }));
-        title.position.set(0, 0.25, 0);
-        this.elevatorGroup.add(title);
-        const buttonCanvas = document.createElement('canvas');
-        buttonCanvas.width = 512; buttonCanvas.height = 180;
-        const bctx = buttonCanvas.getContext('2d');
-        bctx.fillStyle = '#7cff9b'; bctx.fillRect(0, 0, 512, 180);
-        bctx.fillStyle = '#08281c'; bctx.textAlign = 'center';
-        bctx.textBaseline = 'middle'; bctx.font = 'bold 64px Arial';
-        bctx.fillText('OPEN', 256, 90);
-        const button = new T.Mesh(new T.PlaneGeometry(0.58, 0.22),
-          new T.MeshBasicMaterial({ map: new T.CanvasTexture(buttonCanvas) }));
-        button.position.set(0, -0.08, 0.02);
-        button.userData.uiAction = 'elevator-open';
-        this.elevatorGroup.add(button);
-        this.targets.push(button);
       },
       makeLabel: function (text, width, height, color, textColor, action) {
         const T = AFRAME.THREE;
@@ -779,20 +700,13 @@
           c.font = 'bold 38px Arial'; c.fillText(text, 256, 90);
           mesh.material.map.needsUpdate = true;
         };
-        redraw(this.codeLabel, 'ROOM CODE: ' + (this.code || '------'), '#092b20', '#ffffff');
+        redraw(this.codeLabel, 'ROOM CODE: ' + (this.code || '________'), '#092b20', '#ffffff');
         redraw(this.messageLabel, this.message.slice(0, 25), '#092b20', '#baffc9');
       },
       open: function () {
         this.visible = true;
         this.group.visible = true;
-        this.elevatorMode = false;
-        if (this.elevatorGroup) this.elevatorGroup.visible = false;
         (this.standardObjects || []).forEach(child => { child.visible = true; });
-      },
-      openElevator: function () {
-        this.visible = false;
-        this.group.visible = false;
-        this.elevatorMode = false;
       },
       close: function () { this.visible = false; this.group.visible = false; },
       handleTrigger: function (hand) {
@@ -813,18 +727,18 @@
         if (!hits.length) return;
         const action = hits[0].object.userData.uiAction;
         if (action && action.indexOf('key:') === 0) {
-          if (this.code.length < 6) this.code += action.slice(4);
-          this.message = 'Enter six digits, then JOIN';
+          if (this.code.length < 8) this.code = (this.code + action.slice(4)).replace(/[^A-Z0-9]/gi,'').toUpperCase();
+          this.message = 'Enter 4-8 letters or numbers';
         } else if (action === 'delete') {
           this.code = this.code.slice(0, -1);
           this.message = 'Last digit removed';
         } else if (action === 'create') {
-          this.code = String(Math.floor(100000 + Math.random() * 900000));
-          if (window.JungleNet) window.JungleNet.create();
+          this.code = this.code || Math.random().toString(36).slice(2,8).toUpperCase();
+          if (window.JungleNet) window.JungleNet.create(this.code);
           this.message = 'CREATING ROOM';
         } else if (action === 'join') {
-          if (this.code.length === 6 && window.JungleNet) { window.JungleNet.join(this.code); this.message = 'JOINING ROOM'; }
-          else this.message = 'ENTER SIX DIGITS FIRST';
+          if (this.code.length >= 4 && this.code.length <= 8 && window.JungleNet) { window.JungleNet.join(this.code); this.message = 'JOINING ROOM'; }
+          else this.message = 'ENTER 4-8 CHARACTERS';
         } else if (action === 'close') {
           this.close();
         }
@@ -846,7 +760,6 @@
         this.previousHands = { left: null, right: null };
         this.jumpCooldown = 0;
         this.started = false;
-        this.elevatorRideInProgress = false;
         this.lastInteractionAt = 0;
         this.leftHand = this.el.querySelector('#leftHand');
         this.rightHand = this.el.querySelector('#rightHand');
@@ -900,32 +813,21 @@
             target.position.y = (target.userData.restY === undefined ? target.position.y : target.userData.restY) - 0.025;
             setTimeout(() => { if (target.userData.restY !== undefined) target.position.y=target.userData.restY; }, 110);
             if (action.startsWith('computer-key:')) {
-              world.computerInput = (world.computerInput + action.split(':')[1]).slice(-10);
+              world.computerInput = (world.computerInput + action.split(':')[1]).replace(/[^A-Z0-9]/g,'').slice(0,8);
               world.updateComputerScreen();
             } else if (action === 'computer-delete') {
               world.computerInput = world.computerInput.slice(0,-1); world.updateComputerScreen();
-            } else if (action === 'computer-create') {
-              const digits = world.computerInput.replace(/\D/g, '').slice(-6);
-              if (digits.length === 6 && window.JungleNet) {
-                window.JungleNet.join(digits);
-              } else if (window.JungleNet) {
-                window.JungleNet.create();
-              }
+            } else if (action === 'computer-create' || action === 'computer-join') {
+              const customCode = world.computerInput.trim().toUpperCase();
               const ui = self.el.components['vr-lobby-ui'];
-              if (ui) { ui.open(); ui.code = digits; ui.message = digits.length === 6 ? 'JOINING ROOM' : 'CREATING ROOM'; ui.updateLabels(); }
-            } else if (action === 'elevator-up') {
-              const inCabin = Math.hypot(rigPos.x, rigPos.z + 12) < 2.0 && rigPos.y < 2.5;
-              if (inCabin && !self.elevatorRideInProgress) {
-                self.elevatorRideInProgress=true; self.velocity.set(0,0,0);
-                if (world.elevatorDoor) world.elevatorDoor.rotation.y=-1.45;
-                setTimeout(() => { self.el.object3D.position.set(0,6.25,-6.8); self.velocity.set(0,0,0); self.previousHands.left=null; self.previousHands.right=null; self.elevatorRideInProgress=false; },450);
-              }
-            } else if (action === 'elevator-call') {
-              const onLanding = rigPos.y > 5.0 && Math.hypot(rigPos.x - 1.95, rigPos.z + 6.72) < 3.0;
-              if (onLanding && !self.elevatorRideInProgress) {
-                self.elevatorRideInProgress=true; self.velocity.set(0,0,0);
-                if (world.elevatorDoor) world.elevatorDoor.rotation.y=-1.45;
-                setTimeout(() => { self.el.object3D.position.set(0,1.0,-12); self.velocity.set(0,0,0); self.previousHands.left=null; self.previousHands.right=null; self.elevatorRideInProgress=false; },450);
+              if (customCode.length < 4 || customCode.length > 8) {
+                if (ui) { ui.open(); ui.code = customCode; ui.message = 'USE 4-8 LETTERS OR NUMBERS'; ui.updateLabels(); }
+              } else if (action === 'computer-create') {
+                if (window.JungleNet) window.JungleNet.create(customCode);
+                if (ui) { ui.open(); ui.code = customCode; ui.message = 'CREATING YOUR ROOM'; ui.updateLabels(); }
+              } else {
+                if (window.JungleNet) window.JungleNet.join(customCode);
+                if (ui) { ui.open(); ui.code = customCode; ui.message = 'JOINING ROOM'; ui.updateLabels(); }
               }
             }
           });
@@ -933,10 +835,6 @@
       },
 
       floorHeightAt: function (x, z) {
-        // The elevator shaft passes through the deck. Treat its cabin floor
-        // as the ground here, rather than snapping the player up to the deck.
-        const inElevatorShaft = Math.hypot(x, z + 12) < 1.65;
-        if (inElevatorShaft) return 0.29;
         // Treehouse deck top is y=6.25; elsewhere use natural jungle terrain.
         const onDeck = Math.hypot(x, z + 12) <= 5.65;
         return onDeck ? 6.25 : heightAt(x, z);
@@ -947,10 +845,9 @@
         // already have started the lobby state before the VR session begins.
         if (this.started && !forceRestart) return;
         this.started = true;
-        this.elevatorRideInProgress = false;
-        // Stay inside the elevator until the side button is pressed.
+        // Spawn directly on the treehouse deck.
         const rigPosition = this.el.object3D.position;
-        rigPosition.set(0, 1.0, -12);
+        rigPosition.set(0, 6.25, -12);
         this.velocity.set(0, 0, 0);
         this.previousHands.left = null;
         this.previousHands.right = null;
@@ -1050,15 +947,7 @@
             if (into < 0) { this.velocity.x -= into * nx; this.velocity.z -= into * nz; }
           }
         }
-        // Cabin side/back boundaries below deck level. The front remains open
-        // so the player can walk out instead of being trapped.
-        if (rig.position.y < 5.5 && Math.abs(rig.position.x) > 1.42 && Math.abs(rig.position.z + 12) < 1.48) {
-          rig.position.x = Math.sign(rig.position.x) * 1.42;
-          this.velocity.x = 0;
-        }
-        if (rig.position.y < 5.5 && rig.position.z > -10.52 && rig.position.z < -11.9 && Math.abs(rig.position.x) < 1.42) {
-          rig.position.z = -11.9; this.velocity.z = Math.min(0, this.velocity.z);
-        }
+
 
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) {
@@ -1124,20 +1013,21 @@
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch(e) {} } });
         }, 100);
       }
-      function create() {
+      function create(customCode) {
         if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
-        cleanup(); room = String(Math.floor(100000 + Math.random()*900000));
-        peer = new Peer('jvr-' + room);
+        cleanup(); room = String(customCode || Math.floor(100000 + Math.random()*900000)).toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
+        if (room.length < 4) { status('ROOM CODE MUST BE 4-8 CHARACTERS'); return; }
+        peer = new Peer('jvr-' + room.toLowerCase());
         peer.on('open', () => { document.getElementById('roomCode').value = room; status('ROOM ' + room + ' READY - SHARE THE CODE'); beginSync(); });
         peer.on('connection', attach);
         peer.on('error', err => status(err.type === 'unavailable-id' ? 'ROOM CODE BUSY - CREATE AGAIN' : 'NETWORK ERROR: ' + err.type));
       }
       function join(code) {
         if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
-        code = String(code || '').replace(/\D/g,'').slice(0,6);
-        if (code.length !== 6) { status('ENTER A SIX-DIGIT ROOM CODE'); return; }
+        code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
+        if (code.length < 4) { status('ENTER A 4-8 CHARACTER ROOM CODE'); return; }
         cleanup(); room = code; peer = new Peer();
-        peer.on('open', () => { const conn = peer.connect('jvr-' + room, { reliable:true }); attach(conn); setTimeout(() => { if (!conn.open) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000); beginSync(); });
+        peer.on('open', () => { const conn = peer.connect('jvr-' + room.toLowerCase(), { reliable:true }); attach(conn); setTimeout(() => { if (!conn.open) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000); beginSync(); });
         peer.on('error', err => status('NETWORK ERROR: ' + err.type));
       }
       function cleanup() {
@@ -1186,7 +1076,8 @@
         if (event.key === 'Escape') lobbyPanel.classList.remove('show');
       });
       document.getElementById('createRoom').addEventListener('click', () => {
-        if (window.JungleNet) window.JungleNet.create();
+        const custom = roomCode.value.trim().toUpperCase();
+        if (window.JungleNet) window.JungleNet.create(custom.length >= 4 ? custom : undefined);
       });
       document.getElementById('joinRoom').addEventListener('click', () => {
         if (window.JungleNet) window.JungleNet.join(roomCode.value);
