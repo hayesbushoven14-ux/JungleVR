@@ -449,8 +449,8 @@
     ------------------------------------------------------------------ */
     AFRAME.registerComponent('gorilla-move', {
       schema: {
-        pushStrength: { default: 1.0 },
-        maxSpeed: { default: 7.0 },
+        pushStrength: { default: 1.25 },
+        maxSpeed: { default: 10.5 },
         handReach: { default: 0.75 },
         jumpSpeed: { default: 4.8 }
       },
@@ -581,7 +581,7 @@
         }
 
         // Momentum fades gently when hands are not pushing.
-        const drag = Math.exp(-1.35 * dt);
+        const drag = Math.exp(-0.95 * dt);
         this.velocity.multiplyScalar(drag);
       }
     });
