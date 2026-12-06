@@ -266,6 +266,10 @@
         const trunkGeo = new T.CylinderGeometry(0.75, 1, 1, 6, 1);
         trunkGeo.translate(0, 0.5, 0);
         makeInstanced(trunkGeo, flatMat(), trunks);
+        // Simple low-cost trunk colliders for player-body movement. The hollow
+        // central lobby tree is deliberately excluded so it cannot block the lift.
+        this.treeObstacles = placed.filter(p => Math.hypot(p.x - LOBBY.x, p.z - LOBBY.z) > 10)
+          .map(p => ({ x: p.x, z: p.z, r: Math.max(0.42, p.r * 0.42) }));
         makeInstanced(new T.IcosahedronGeometry(1, 1), flatMat(), canopies);
 
         /* ---------- Rocks, bushes, flowers ---------- */
@@ -315,25 +319,25 @@
         const liftFloor = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 2.8), darkWood);
         liftFloor.position.set(0, 0.18, LOBBY.z);
         root.add(liftFloor);
-        this.collisionMeshes.push(liftFloor);
+        // The floor is handled by floorHeightAt; do not ray-collide hands with it.
         for (const x of [-1.28, 1.28]) {
           for (const z of [-1.28, 1.28]) {
             const post = new T.Mesh(new T.BoxGeometry(0.18, 3.4, 0.18), metal);
             post.position.set(x, 1.85, LOBBY.z + z);
             root.add(post);
-            this.collisionMeshes.push(post);
+            // Visual post only; handled by cabin boundary checks.
           }
         }
         for (const side of [-1, 1]) {
           const wall = new T.Mesh(new T.BoxGeometry(0.12, 3.1, 2.45), wood);
           wall.position.set(side * 1.34, 1.8, LOBBY.z);
           root.add(wall);
-          this.collisionMeshes.push(wall);
+          // Visual wall only; handled by cabin boundary checks.
         }
         const backWall = new T.Mesh(new T.BoxGeometry(2.55, 3.1, 0.12), wood);
         backWall.position.set(0, 1.8, LOBBY.z + 1.34);
         root.add(backWall);
-        this.collisionMeshes.push(backWall);
+        // Visual wall only; handled by cabin boundary checks.
         const liftHeader = new T.Mesh(new T.BoxGeometry(2.8, 0.22, 0.22), darkWood);
         liftHeader.position.set(0, 3.45, LOBBY.z - 1.28);
         root.add(liftHeader);
@@ -843,6 +847,7 @@
         this.jumpCooldown = 0;
         this.started = false;
         this.elevatorRideInProgress = false;
+        this.lastInteractionAt = 0;
         this.leftHand = this.el.querySelector('#leftHand');
         this.rightHand = this.el.querySelector('#rightHand');
         this.welcomePrompt = document.querySelector('#welcomePrompt');
@@ -854,12 +859,12 @@
         this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
         this.collisionFrame = 0;
         const self = this;
-        const begin = function () {
-          self.startGame();
-        };
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
           hand.addEventListener('triggerdown', function () {
+            const now = performance.now();
+            if (now - self.lastInteractionAt < 180) return;
+            self.lastInteractionAt = now;
             const worldEntity = document.querySelector('[jungle-world]');
             const world = worldEntity && worldEntity.components['jungle-world'];
             const rigPos = self.el.object3D.position;
@@ -872,15 +877,22 @@
             const hits = ray.intersectObjects(world.interactionMeshes, false);
             // VR controller rays can miss tiny keycaps. A close physical press is
             // also accepted, using world-space distance to the actual key/button.
-            let target = hits.length ? hits[0].object : null;
-            let bestDistance = 0.34;
+            let target = null;
+            let bestDistance = 0.30;
+            // Prefer the closest physical control within reach. A ray hit is
+            // accepted only when it is also reasonably close to the hand.
             for (const candidate of world.interactionMeshes) {
               if (!candidate.userData.jvAction) continue;
               candidate.updateWorldMatrix(true, false);
               const center = new T.Vector3(); candidate.getWorldPosition(center);
               const distance = center.distanceTo(origin);
-              const limit = candidate.userData.jvAction.startsWith('computer-key:') || candidate.userData.jvAction.startsWith('computer-') ? 0.24 : 0.48;
+              const isKey = candidate.userData.jvAction.startsWith('computer-');
+              const limit = isKey ? 0.32 : 0.58;
               if (distance < Math.min(bestDistance, limit)) { bestDistance = distance; target = candidate; }
+            }
+            if (!target && hits.length) {
+              const hit = hits[0].object;
+              if (hit.userData && hit.userData.jvAction) target = hit;
             }
             if (!target) return;
             const action = target.userData.jvAction;
@@ -893,8 +905,14 @@
             } else if (action === 'computer-delete') {
               world.computerInput = world.computerInput.slice(0,-1); world.updateComputerScreen();
             } else if (action === 'computer-create') {
+              const digits = world.computerInput.replace(/\D/g, '').slice(-6);
+              if (digits.length === 6 && window.JungleNet) {
+                window.JungleNet.join(digits);
+              } else if (window.JungleNet) {
+                window.JungleNet.create();
+              }
               const ui = self.el.components['vr-lobby-ui'];
-              if (ui) { ui.open(); ui.code = world.computerInput || ''; ui.message = 'CODE READY - USE PANEL TO SHARE'; ui.updateLabels(); }
+              if (ui) { ui.open(); ui.code = digits; ui.message = digits.length === 6 ? 'JOINING ROOM' : 'CREATING ROOM'; ui.updateLabels(); }
             } else if (action === 'elevator-up') {
               const inCabin = Math.hypot(rigPos.x, rigPos.z + 12) < 2.0 && rigPos.y < 2.5;
               if (inCabin && !self.elevatorRideInProgress) {
@@ -903,7 +921,7 @@
                 setTimeout(() => { self.el.object3D.position.set(0,6.25,-6.8); self.velocity.set(0,0,0); self.previousHands.left=null; self.previousHands.right=null; self.elevatorRideInProgress=false; },450);
               }
             } else if (action === 'elevator-call') {
-              const onLanding = rigPos.y > 5.3 && Math.hypot(rigPos.x,rigPos.z+6.8)<4.2;
+              const onLanding = rigPos.y > 5.0 && Math.hypot(rigPos.x - 1.95, rigPos.z + 6.72) < 3.0;
               if (onLanding && !self.elevatorRideInProgress) {
                 self.elevatorRideInProgress=true; self.velocity.set(0,0,0);
                 if (world.elevatorDoor) world.elevatorDoor.rotation.y=-1.45;
@@ -1016,6 +1034,31 @@
         if (speed > this.data.maxSpeed) this.velocity.multiplyScalar(this.data.maxSpeed / speed);
         this.velocity.y -= 9.8 * dt;
         rig.position.addScaledVector(this.velocity, dt);
+
+        // Keep the player capsule from passing through tree trunks. Resolve in
+        // X/Z only so arm-push movement remains smooth and responsive.
+        const obstacles = this.worldComponent && this.worldComponent.treeObstacles || [];
+        for (const tree of obstacles) {
+          const dx = rig.position.x - tree.x, dz = rig.position.z - tree.z;
+          const minDist = tree.r + 0.38;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < minDist * minDist && d2 > 0.0001) {
+            const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
+            rig.position.x = tree.x + nx * minDist;
+            rig.position.z = tree.z + nz * minDist;
+            const into = this.velocity.x * nx + this.velocity.z * nz;
+            if (into < 0) { this.velocity.x -= into * nx; this.velocity.z -= into * nz; }
+          }
+        }
+        // Cabin side/back boundaries below deck level. The front remains open
+        // so the player can walk out instead of being trapped.
+        if (rig.position.y < 5.5 && Math.abs(rig.position.x) > 1.42 && Math.abs(rig.position.z + 12) < 1.48) {
+          rig.position.x = Math.sign(rig.position.x) * 1.42;
+          this.velocity.x = 0;
+        }
+        if (rig.position.y < 5.5 && rig.position.z > -10.52 && rig.position.z < -11.9 && Math.abs(rig.position.x) < 1.42) {
+          rig.position.z = -11.9; this.velocity.z = Math.min(0, this.velocity.z);
+        }
 
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) {
