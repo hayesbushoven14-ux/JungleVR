@@ -59,7 +59,8 @@
 
     <!-- Player rig: spawns in front of the lobby tree -->
     <a-entity id="rig" position="0 0 8" gorilla-move>
-      <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 1.6 0"></a-entity>
+      <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
+      <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0"></a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #ff7a3d"></a-entity>
       <a-entity id="rightHand" oculus-touch-controls="hand: right; model: false" gorilla-hand="color: #ff7a3d"></a-entity>
     </a-entity>
@@ -410,10 +411,11 @@
         // already have started the lobby state before the VR session begins.
         if (this.started && !forceRestart) return;
         this.started = true;
-        // Lift the player rig above the flat lobby floor, then let tick()'s
-        // gravity bring it down. The floor clamp below stops at ground level.
-        this.el.object3D.position.y = 3.0;
-        this.velocity.set(0, -0.5, 0);
+        // Start directly on the ground. In VR, the headset pose already
+        // provides the user's standing height relative to the floor.
+        const rigPosition = this.el.object3D.position;
+        rigPosition.y = (typeof heightAt === 'function') ? heightAt(rigPosition.x, rigPosition.z) : 0;
+        this.velocity.set(0, 0, 0);
         this.previousHands.left = null;
         this.previousHands.right = null;
         if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
