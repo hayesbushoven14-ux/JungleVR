@@ -2785,8 +2785,10 @@
         this.eyeG.forEach(e => {
           e.g.scale.set(es, es * blinkY, 1 + L * .7);
           e.g.position.z = -.235 - L * .06; e.g.position.y = .06 + L * .012;
-          e.pupil.position.x = e.side * .012 + this.lookX * 1.6;
-          e.pupil.position.y = this.lookY * 1.6;
+          // Exotropia: each pupil is swung outward around the eyeball (pupils face away from each other)
+          const exo = .62 + this.lookX * 1.6, pr = .083;
+          e.pupil.position.set(e.side * pr * Math.sin(exo), this.lookY * 1.6, -pr * Math.cos(exo));
+          e.pupil.rotation.y = -e.side * exo;
           e.pupil.scale.set(1 + L * .35, 1 + L * .35, .35);
         });
 
