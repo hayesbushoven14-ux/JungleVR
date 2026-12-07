@@ -462,50 +462,80 @@
         const T = AFRAME.THREE;
         const self = this;
         this.base = new T.Color(this.data.color);
-        this.mat = new T.MeshLambertMaterial({ color: this.base.clone(), flatShading: true });
+        this.fur = new T.MeshLambertMaterial({ color: this.base.clone(), flatShading: true });
+        this.skin = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
         const group = new T.Group();
 
-        // A rounded cartoon palm with four short, chunky fingers and a thumb.
-        const palm = new T.Mesh(new T.SphereGeometry(0.085, 10, 8), this.mat);
-        palm.scale.set(1.0, 0.78, 1.12);
+        // Broad palm, with darker skin on the fingers for a more natural look.
+        const palm = new T.Mesh(new T.SphereGeometry(0.082, 12, 9), this.fur);
+        palm.scale.set(1.05, 0.72, 1.15);
         group.add(palm);
+
+        this.fingers = [];
         for (let i = 0; i < 4; i++) {
-          const finger = new T.Mesh(new T.SphereGeometry(0.034, 8, 6), this.mat);
-          finger.scale.set(0.82, 0.82, 1.45);
-          finger.position.set((i - 1.5) * 0.039, -0.006, -0.091);
+          const finger = new T.Group();
+          finger.position.set((i - 1.5) * 0.039, -0.006, -0.055);
+
+          const base = new T.Mesh(new T.SphereGeometry(0.026, 9, 7), this.skin);
+          base.scale.set(0.78, 0.76, 1.65);
+          base.position.z = -0.027;
+          finger.add(base);
+
+          const tip = new T.Mesh(new T.SphereGeometry(0.022, 9, 7), this.skin);
+          tip.scale.set(0.82, 0.82, 1.55);
+          tip.position.z = -0.067;
+          finger.add(tip);
+
+          const knuckle = new T.Mesh(new T.SphereGeometry(0.023, 8, 6), this.fur);
+          knuckle.scale.set(1, 0.9, 1);
+          knuckle.position.z = -0.012;
+          finger.add(knuckle);
+
           group.add(finger);
+          this.fingers.push(finger);
         }
-        const thumb = new T.Mesh(new T.SphereGeometry(0.039, 8, 6), this.mat);
-        thumb.scale.set(1.0, 0.9, 1.35);
-        thumb.position.set(this.el.id === 'leftHand' ? 0.078 : -0.078, -0.012, -0.018);
+
+        const thumb = new T.Mesh(new T.SphereGeometry(0.031, 10, 7), this.skin);
+        thumb.scale.set(1, 0.9, 1.7);
+        thumb.position.set(this.el.id === 'leftHand' ? 0.075 : -0.075, -0.012, -0.025);
         thumb.rotation.y = this.el.id === 'leftHand' ? -0.55 : 0.55;
         group.add(thumb);
-        this.el.setObject3D('hand', group);
 
-        this.fingers = group.children.slice(1,5);
-        this.triggerPressed = false; this.gripPressed = false;
-        const updateHand = function () {
-          const curl = self.triggerPressed ? 0.052 : (self.gripPressed ? 0.025 : 0);
-          self.fingers.forEach((finger, i) => { finger.position.z = -0.091 + curl; finger.position.y = -0.006 - (self.triggerPressed ? 0.018 : 0); });
-          self.mat.color.set(self.triggerPressed ? '#ffe14d' : (self.gripPressed ? '#d9b56a' : self.base));
+        this.el.setObject3D('hand', group);
+        this.triggerPressed = false;
+        this.gripPressed = false;
+
+        this.updateHand = function () {
+          const curl = self.triggerPressed ? 0.55 : (self.gripPressed ? 0.28 : 0);
+          self.fingers.forEach(function (finger) { finger.rotation.x = curl; });
+          self.fur.color.set(self.triggerPressed ? '#d9b36b' : self.base);
+          self.skin.color.set(self.triggerPressed ? '#68452c' : '#38251e');
         };
-        this.updateHand = updateHand;
-        const applyProfile = function () { self.base.set(window.JungleProfile.hex); updateHand(); };
-        this.applyProfile = applyProfile;
-        window.addEventListener('jvr-profile', applyProfile);
-        applyProfile();
-        self.el.addEventListener('triggerdown', function(){ self.triggerPressed=true; updateHand(); });
-        self.el.addEventListener('triggerup', function(){ self.triggerPressed=false; updateHand(); });
-        self.el.addEventListener('gripdown', function(){ self.gripPressed=true; updateHand(); });
-        self.el.addEventListener('gripup', function(){ self.gripPressed=false; updateHand(); });
+        this.applyProfile = function () {
+          self.base.set(window.JungleProfile.hex);
+          self.updateHand();
+        };
+        window.addEventListener('jvr-profile', this.applyProfile);
+        this.applyProfile();
+
+        this.onTriggerDown = function () { self.triggerPressed = true; self.updateHand(); };
+        this.onTriggerUp = function () { self.triggerPressed = false; self.updateHand(); };
+        this.onGripDown = function () { self.gripPressed = true; self.updateHand(); };
+        this.onGripUp = function () { self.gripPressed = false; self.updateHand(); };
+        this.el.addEventListener('triggerdown', this.onTriggerDown);
+        this.el.addEventListener('triggerup', this.onTriggerUp);
+        this.el.addEventListener('gripdown', this.onGripDown);
+        this.el.addEventListener('gripup', this.onGripUp);
       },
-      remove: function () { window.removeEventListener('jvr-profile', this.applyProfile); }
+      remove: function () {
+        window.removeEventListener('jvr-profile', this.applyProfile);
+        this.el.removeEventListener('triggerdown', this.onTriggerDown);
+        this.el.removeEventListener('triggerup', this.onTriggerUp);
+        this.el.removeEventListener('gripdown', this.onGripDown);
+        this.el.removeEventListener('gripup', this.onGripUp);
+      }
     });
 
-    /* ------------------------------------------------------------------
-       monkey-arms: slim cartoon arms that connect the player's shoulders
-       to the tracked Quest controllers. They follow the controllers every frame.
-    ------------------------------------------------------------------ */
     AFRAME.registerComponent('monkey-arms', {
       init: function () {
         const T = AFRAME.THREE;
@@ -524,27 +554,38 @@
         this.up = new T.Vector3(0, 1, 0);
         this.direction = new T.Vector3();
         this.mid = new T.Vector3();
+        this.elbow = new T.Vector3();
         this.arms = [];
-        const fur = new T.MeshLambertMaterial({ color: '#956044', flatShading: true });
+
+        this.fur = new T.MeshLambertMaterial({
+          color: '#956044',
+          flatShading: true
+        });
         const makeArm = (side) => {
-          const mesh = new T.Mesh(new T.CylinderGeometry(0.052, 0.075, 1, 9), fur);
-          mesh.frustumCulled = false;
-          this.el.object3D.add(mesh);
-          this.arms.push({ mesh: mesh, side: side });
+          const upper = new T.Mesh(new T.CylinderGeometry(0.075, 0.12, 1, 10), this.fur);
+          const forearm = new T.Mesh(new T.CylinderGeometry(0.055, 0.085, 1, 10), this.fur);
+          const shoulder = new T.Mesh(new T.SphereGeometry(0.125, 10, 8), this.fur);
+          const elbow = new T.Mesh(new T.SphereGeometry(0.085, 10, 8), this.fur);
+          [upper, forearm, shoulder, elbow].forEach((mesh) => {
+            mesh.frustumCulled = false;
+            this.el.object3D.add(mesh);
+          });
+          this.arms.push({ side, upper, forearm, shoulder, elbow });
         };
         makeArm(-1);
         makeArm(1);
-        this.fur = fur;
-        this.applyProfile = () => { fur.color.set(window.JungleProfile.hex); };
+
+        this.applyProfile = () => { this.fur.color.set(window.JungleProfile.hex); };
         window.addEventListener('jvr-profile', this.applyProfile);
         this.applyProfile();
       },
-      remove: function () { window.removeEventListener('jvr-profile', this.applyProfile); },
+      remove: function () {
+        window.removeEventListener('jvr-profile', this.applyProfile);
+      },
       tick: function () {
-        if (!this.leftHand || !this.rightHand) return;
+        if (!this.leftHand || !this.rightHand || !this.head) return;
         const rig = this.el.object3D;
         rig.updateWorldMatrix(true, false);
-        if (!this.head) return;
         this.head.object3D.updateWorldMatrix(true, false);
         this.head.object3D.getWorldPosition(this.headWorld);
         this.head.object3D.getWorldQuaternion(this.headWorldQuat);
@@ -553,20 +594,36 @@
         this.localHeadQuat.copy(this.rigWorldQuat).invert().multiply(this.headWorldQuat);
         this.yaw.setFromQuaternion(this.localHeadQuat, 'YXZ');
         this.yawQuat.setFromAxisAngle(this.up, this.yaw.y);
+
         this.arms.forEach((arm) => {
           const hand = arm.side < 0 ? this.leftHand : this.rightHand;
           hand.object3D.updateWorldMatrix(true, false);
           hand.object3D.getWorldPosition(this.localHand);
           rig.worldToLocal(this.localHand);
-          // Shoulder anchors follow headset yaw, but never rotate the camera or rig.
-          this.shoulderOffset.set(arm.side * 0.22, -0.34, 0.10).applyQuaternion(this.yawQuat);
+
+          this.shoulderOffset
+            .set(arm.side * 0.24, -0.34, 0.10)
+            .applyQuaternion(this.yawQuat);
           const shoulder = this.headLocal.clone().add(this.shoulderOffset);
-          this.direction.copy(this.localHand).sub(shoulder);
-          const length = Math.max(0.12, this.direction.length());
-          this.mid.copy(shoulder).add(this.localHand).multiplyScalar(0.5);
-          arm.mesh.position.copy(this.mid);
-          arm.mesh.quaternion.setFromUnitVectors(this.up, this.direction.normalize());
-          arm.mesh.scale.set(1, length, 1);
+
+          // A slightly bent elbow gives the arm a more muscular, animal-like silhouette.
+          this.elbow.copy(shoulder).lerp(this.localHand, 0.54);
+          this.elbow.x += arm.side * 0.045;
+          this.elbow.z -= 0.035;
+
+          const fitLimb = (mesh, start, end) => {
+            this.direction.copy(end).sub(start);
+            const length = Math.max(0.08, this.direction.length());
+            this.mid.copy(start).add(end).multiplyScalar(0.5);
+            mesh.position.copy(this.mid);
+            mesh.quaternion.setFromUnitVectors(this.up, this.direction.normalize());
+            mesh.scale.set(1, length, 1);
+          };
+
+          fitLimb(arm.upper, shoulder, this.elbow);
+          fitLimb(arm.forearm, this.elbow, this.localHand);
+          arm.shoulder.position.copy(shoulder);
+          arm.elbow.position.copy(this.elbow);
         });
       }
     });
