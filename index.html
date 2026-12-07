@@ -110,6 +110,9 @@
     <!-- The shop room (west side of the treehouse) -->
     <a-entity id="shop" gt-shop position="-14 6.25 -12"></a-entity>
 
+    <!-- The hangout lounge mirror (east wall of the hangout room) -->
+    <a-entity id="hangoutMirror" hangout-mirror position="14 6.25 -12"></a-entity>
+
     <!-- Welcome prompt: pull either trigger to begin -->
     <a-entity id="welcomePrompt" position="0 2.2 4.5">
       <a-plane width="4.8" height="1.8" color="#123d2b" opacity="0.92"></a-plane>
@@ -381,16 +384,18 @@
           uniforms: {
             top: { value: new T.Color('#4f91b5') },
             horizon: { value: new T.Color('#c1d2b0') },
-            bottom: { value: new T.Color('#294c3b') }
+            bottom: { value: new T.Color('#294c3b') },
+            enc: { value: 1 }          // 1 = encode for the screen, 0 = leave linear (mirror pass)
           },
           vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-          fragmentShader: 'varying vec3 vP; uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom;' +
+          fragmentShader: 'varying vec3 vP; uniform vec3 top; uniform vec3 horizon; uniform vec3 bottom; uniform float enc;' +
             'void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(horizon, top, pow(h, 0.55)) : mix(horizon, bottom, pow(-h, 0.5));' +
-            'gl_FragColor = vec4(pow(c, vec3(1.0/2.2)), 1.0); }'
+            'gl_FragColor = vec4(mix(c, pow(c, vec3(1.0/2.2)), enc), 1.0); }'
         });
         const sky = new T.Mesh(new T.SphereGeometry(300, 16, 12), skyMat);
         sky.frustumCulled = false; sky.renderOrder = -10;
         root.add(sky);
+        window.JungleSkyEnc = skyMat.uniforms.enc;
 
         const sun = new T.Mesh(new T.SphereGeometry(9, 12, 8),
           new T.MeshBasicMaterial({ color: 0xfff3b0, fog: false }));
@@ -1765,7 +1770,7 @@
             if (now - this.lastStepAt > 140) {
               this.lastStepAt = now;
               this.stepSide ^= 1;
-              const strength = inVR ? 0.3 + Math.min(hSpeed, 10) * 0.06 : 0.4 + Math.min(hSpeed, 6) * 0.08;
+              const strength = inVR ? 0.6 + Math.min(hSpeed, 10) * 0.05 : 0.68 + Math.min(hSpeed, 6) * 0.06;
               audio.playSurface(surfaceAt(rig.position.x, rig.position.z, rig.position.y), strength, this.stepSide ? 0.22 : -0.22);
             }
           }
@@ -3060,6 +3065,7 @@
         try {
           if (!localStream) localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
           localStream.getAudioTracks().forEach(t => t.enabled = true);
+          window.JungleMicStream = localStream;
           micEnabled = true; updateMicButton();
           connections.forEach(c => { if (c.open) startVoiceCall(c.peer); });
           status('MICROPHONE ON');
@@ -3144,11 +3150,19 @@
         conn.on('close', () => removeConnection(conn));
         conn.on('error', () => removeConnection(conn));
       }
+      let _yawQ = null, _yawE = null;
+      function bodyYaw() {
+        const h = document.getElementById('head');
+        if (!h || !h.object3D) return rig.object3D.rotation.y;
+        if (!_yawQ) { _yawQ = new AFRAME.THREE.Quaternion(); _yawE = new AFRAME.THREE.Euler(0, 0, 0, 'YXZ'); }
+        h.object3D.getWorldQuaternion(_yawQ); _yawE.setFromQuaternion(_yawQ, 'YXZ');
+        return _yawE.y;
+      }
       function beginSync() {
         if (syncTimer) clearInterval(syncTimer);
         syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
-          const p = rig.object3D.position, r = rig.object3D.rotation.y, P = window.JungleProfile;
+          const p = rig.object3D.position, r = bodyYaw(), P = window.JungleProfile;
           const cj = window.JungleClimbing, packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf, cl: cj ? [Math.round(cj.x * 100) / 100, Math.round(cj.z * 100) / 100] : 0 };
           if (state.hosting && peer) positions.set(peer.id, packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
@@ -3728,12 +3742,23 @@
         nextTime = ctx.currentTime + 0.08;      // new music starts on beat one right away
         applyBusLevels(true);
       }
-      /* ---------- Footstep foley: every surface has its own synthesized sound ---------- */
+      /* ---------- Footstep foley: every surface has its own synthesized sound ----------
+         Louder and sharper than before: footsteps run through their own bus (big gain + a fast
+         limiter so they punch through the music) and every step starts with a crisp click
+         transient, then a body thump, then the surface texture. */
+      let stepBus = null;
       function pannerOut(pan) {
-        if (ctx.createStereoPanner) {
-          const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan || 0)); p.connect(master); return p;
+        if (!stepBus) {
+          stepBus = ctx.createGain(); stepBus.gain.value = 2.6;
+          const lim = ctx.createDynamicsCompressor();
+          lim.threshold.value = -9; lim.knee.value = 6; lim.ratio.value = 8;
+          lim.attack.value = 0.001; lim.release.value = 0.09;
+          stepBus.connect(lim); lim.connect(master);
         }
-        return master;
+        if (ctx.createStereoPanner) {
+          const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan || 0)); p.connect(stepBus); return p;
+        }
+        return stepBus;
       }
       // Filtered noise burst with an optional filter sweep f0 -> f1
       function nz(t, dur, ftype, f0, f1, q, vol, att, out) {
@@ -3742,7 +3767,7 @@
         f.frequency.setValueAtTime(f0, t);
         if (f1 !== f0) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + att);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + Math.min(att, dur * 0.5));
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
         s.connect(f); f.connect(g); g.connect(out);
         s.start(t, Math.random() * 0.45); s.stop(t + dur + 0.02);
@@ -3753,39 +3778,49 @@
         o.type = type || 'sine';
         o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.004);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.003);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
         o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.02);
       }
       function playSurface(kind, strength, pan, heavy) {
         if (!musicOn || !ensureAudio()) return;     // the SOUND button mutes footsteps too
         const t = ctx.currentTime + 0.005;
-        const amt = Math.max(0.15, Math.min(1, strength || 0.5));
-        const v = 0.86 + Math.random() * 0.28;       // every step is slightly different
+        const amt = Math.max(0.55, Math.min(1, strength || 0.7));
+        const v = 0.92 + Math.random() * 0.18;       // every step is slightly different
         const out = pannerOut(pan);
-        if (kind === 'wood') {                       // hollow plank knock
-          thump(t, 190 * v, 95 * v, 0.13, 0.30 * amt, 'triangle', out);
-          thump(t, 420 * v, 300 * v, 0.07, 0.10 * amt, 'sine', out);
-          nz(t, 0.03, 'bandpass', 1800 * v, 1800 * v, 1.5, 0.18 * amt, 0.002, out);
-          nz(t, 0.10, 'bandpass', 600 * v, 500 * v, 2.0, 0.10 * amt, 0.003, out);
+        if (kind === 'wood') {                       // hollow plank knock with a sharp tick
+          nz(t, 0.014, 'highpass', 2600, 2600, 0.8, 0.55 * amt, 0.0005, out);          // crisp click
+          thump(t, 230 * v, 85 * v, 0.15, 0.60 * amt, 'triangle', out);                 // plank body
+          thump(t, 125 * v, 52 * v, 0.22, 0.50 * amt, 'sine', out);                     // deep hollow thud
+          thump(t, 540 * v, 330 * v, 0.07, 0.22 * amt, 'triangle', out);                // knock edge
+          nz(t, 0.06, 'bandpass', 1900 * v, 1400 * v, 2.2, 0.30 * amt, 0.001, out);
+          nz(t + 0.012, 0.16, 'bandpass', 680 * v, 470 * v, 2.6, 0.22 * amt, 0.003, out); // wood ring
         } else if (kind === 'water') {               // splash + bubbles
-          nz(t, 0.28, 'bandpass', 500 * v, 1800 * v, 1.2, 0.22 * amt, 0.02, out);
-          nz(t, 0.36, 'lowpass', 900, 350, 0.7, 0.16 * amt, 0.015, out);
-          for (let i = 0; i < 3; i++) {
-            const bt = t + 0.03 + Math.random() * 0.2, f = 450 + Math.random() * 500;
-            thump(bt, f, f * (1.8 + Math.random()), 0.07, 0.07 * amt, 'sine', out);
+          nz(t, 0.016, 'highpass', 3200, 3200, 0.7, 0.35 * amt, 0.0006, out);           // surface slap
+          nz(t, 0.30, 'bandpass', 600 * v, 2300 * v, 1.2, 0.50 * amt, 0.008, out);      // splash
+          nz(t, 0.40, 'lowpass', 1100, 320, 0.8, 0.38 * amt, 0.01, out);                // wash
+          thump(t, 150 * v, 70 * v, 0.14, 0.30 * amt, 'sine', out);                     // foot plunge
+          for (let i = 0; i < 4; i++) {
+            const bt = t + 0.03 + Math.random() * 0.24, f = 450 + Math.random() * 600;
+            thump(bt, f, f * (1.8 + Math.random()), 0.07, 0.16 * amt, 'sine', out);
           }
         } else if (kind === 'rock') {                // hard click, ring and grit
-          nz(t, 0.025, 'highpass', 3500, 3500, 1.0, 0.25 * amt, 0.001, out);
-          thump(t, 230 * v, 120 * v, 0.06, 0.20 * amt, 'sine', out);
-          nz(t, 0.09, 'bandpass', 1500 * v, 1100 * v, 3.0, 0.14 * amt, 0.002, out);
-          nz(t + 0.012, 0.05, 'highpass', 4500, 4500, 0.8, 0.06 * amt, 0.002, out);
-        } else {                                     // grass: soft swish, crinkle and a dull thud
-          nz(t, 0.17, 'bandpass', 2600 * v, 1700 * v, 0.7, 0.20 * amt, 0.012, out);
-          nz(t + 0.005, 0.07, 'highpass', 5500, 5500, 0.5, 0.07 * amt, 0.004, out);
-          nz(t, 0.10, 'lowpass', 500, 300, 0.7, 0.18 * amt, 0.006, out);
+          nz(t, 0.012, 'highpass', 4200, 4200, 0.9, 0.70 * amt, 0.0004, out);           // sharp crack
+          thump(t, 280 * v, 110 * v, 0.07, 0.50 * amt, 'sine', out);                    // stone thud
+          thump(t, 1250 * v, 1000 * v, 0.14, 0.10 * amt, 'sine', out);                  // little ring
+          nz(t, 0.10, 'bandpass', 1600 * v, 1100 * v, 3.2, 0.32 * amt, 0.001, out);
+          nz(t + 0.01, 0.06, 'highpass', 5000, 5000, 0.8, 0.14 * amt, 0.001, out);      // gravel grit
+        } else {                                     // grass: swish, crunchy crinkle and a dull thud
+          nz(t, 0.012, 'highpass', 3000, 3000, 0.7, 0.30 * amt, 0.0006, out);           // blade snap
+          nz(t, 0.18, 'bandpass', 2800 * v, 1500 * v, 0.9, 0.45 * amt, 0.008, out);     // swish
+          nz(t, 0.11, 'lowpass', 600, 280, 0.8, 0.40 * amt, 0.004, out);
+          thump(t, 150 * v, 68 * v, 0.12, 0.38 * amt, 'sine', out);                     // soft thud
+          for (let i = 0; i < 3; i++) nz(t + 0.01 + Math.random() * 0.09, 0.03, 'highpass', 5500 + Math.random() * 1500, 5500, 0.6, 0.20 * amt, 0.001, out);   // crunch
         }
-        if (heavy) thump(t, 95, 45, 0.2, 0.35 * amt, 'sine', out);   // landing thud
+        if (heavy) {                                 // landing thud
+          thump(t, 105, 38, 0.32, 0.85 * amt, 'sine', out);
+          nz(t, 0.10, 'lowpass', 700, 200, 0.7, 0.55 * amt, 0.002, out);
+        }
       }
       function updateButton() { toggle.textContent = musicOn ? '♫ SOUND ON' : '♫ SOUND OFF'; }
       toggle.addEventListener('click', () => {
@@ -3802,6 +3837,210 @@
       scene.addEventListener('enter-vr', startMusic);
       updateButton();
     })();
+  </script>
+
+  <script>
+    /* ------------------------------------------------------------------
+       hangout-mirror: a real, working mirror on the east wall of the hangout lounge.
+       - It renders the room from a mirrored camera into a texture, so you see everything a
+         real mirror would: the room, benches, and EVERY player standing in it (their avatars
+         are the same ones everybody else sees, so the whole lounge shows up in the glass).
+       - You normally have no body in first person, so a hidden copy of YOUR avatar (your fur
+         colour, hat, scarf, lion mane, talking mouth) follows you around and is switched on
+         only while the mirror is being drawn. You see yourself, and anyone else looking into
+         the mirror sees your avatar from their side too.
+       - Works on desktop and in VR (each eye gets its own reflection).
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('hangout-mirror', {
+      schema: {
+        width: { default: 2.3 },
+        height: { default: 1.8 },
+        y: { default: 1.25 },        // centre height above the lounge floor
+        dist: { default: 3.93 },     // distance from the lounge centre to the east wall
+        range: { default: 20 }       // only draw the reflection when you are this close
+      },
+      init: function () {
+        const T = AFRAME.THREE, self = this, d = this.data, root = this.el.object3D;
+        this.s = {
+          plane: new T.Plane(), normal: new T.Vector3(), rPos: new T.Vector3(), cPos: new T.Vector3(),
+          rot: new T.Matrix4(), look: new T.Vector3(), clip: new T.Vector4(), view: new T.Vector3(),
+          target: new T.Vector3(), q: new T.Vector4(), texM: new T.Matrix4(), cam: new T.PerspectiveCamera(),
+          qa: new T.Quaternion(), ea: new T.Euler(0, 0, 0, 'YXZ'), mp: new T.Vector3()
+        };
+        this.failed = false; this.tags = []; this.tagT = -1; this.look = {}; this.micStream = null; this.proxyReady = false;
+        this.rig = document.getElementById('rig'); this.head = document.getElementById('head');
+
+        /* ---- frame (dark wood + gold trim) hung on the wall, facing west into the room ---- */
+        const wood = new T.MeshLambertMaterial({ color: 0x4a2f1b, flatShading: true });
+        const gold = new T.MeshLambertMaterial({ color: 0xd9a92b, flatShading: true });
+        const holder = this.holder = new T.Group();
+        holder.position.set(d.dist, d.y, 0); holder.rotation.y = -Math.PI / 2; root.add(holder);   // local +z = into the room
+        const box = function (w, h, dd, m, x, y, z) {
+          const b = new T.Mesh(new T.BoxGeometry(w, h, dd), m); b.position.set(x, y, z); holder.add(b); return b;
+        };
+        const W = d.width, H = d.height, F = 0.14;
+        box(W + F * 2, F, 0.1, wood, 0, H / 2 + F / 2, -0.05);
+        box(W + F * 2, F, 0.1, wood, 0, -H / 2 - F / 2, -0.05);
+        box(F, H, 0.1, wood, -W / 2 - F / 2, 0, -0.05);
+        box(F, H, 0.1, wood, W / 2 + F / 2, 0, -0.05);
+        box(W + 0.04, 0.03, 0.02, gold, 0, H / 2 + 0.015, -0.01);       // thin gold trim round the glass
+        box(W + 0.04, 0.03, 0.02, gold, 0, -H / 2 - 0.015, -0.01);
+        box(0.03, H, 0.02, gold, -W / 2 - 0.015, 0, -0.01);
+        box(0.03, H, 0.02, gold, W / 2 + 0.015, 0, -0.01);
+        box(W + F * 2, H + F * 2, 0.02, wood, 0, 0, -0.11);              // backing board
+
+        /* ---- the glass: shows a texture of the mirrored view ---- */
+        this.rtW = 1024; this.rtH = Math.round(this.rtW * H / W);
+        this.rt = new T.WebGLRenderTarget(this.rtW, this.rtH, { depthBuffer: true });
+        this.rt.texture.generateMipmaps = false;
+        const cs = T.ShaderChunk.colorspace_fragment ? 'colorspace_fragment' : (T.ShaderChunk.encodings_fragment ? 'encodings_fragment' : '');
+        const mat = this.glass = new T.ShaderMaterial({
+          uniforms: {
+            tDiffuse: { value: this.rt.texture }, textureMatrix: { value: new T.Matrix4() },
+            tint: { value: new T.Vector3(0.93, 0.99, 0.95) }, uOn: { value: 0 }
+          },
+          vertexShader:
+            'uniform mat4 textureMatrix; varying vec4 vUv; varying vec2 vUv2;' +
+            'void main(){ vUv = textureMatrix * vec4(position, 1.0); vUv2 = uv;' +
+            ' gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+          fragmentShader:
+            'uniform sampler2D tDiffuse; uniform vec3 tint; uniform float uOn; varying vec4 vUv; varying vec2 vUv2;' +
+            'void main(){' +
+            ' vec3 c = uOn > 0.5 ? texture2D(tDiffuse, vUv.xy / vUv.w).rgb * tint : vec3(0.05, 0.12, 0.09);' +
+            ' float e = min(min(vUv2.x, 1.0 - vUv2.x), min(vUv2.y, 1.0 - vUv2.y));' +
+            ' c *= mix(0.72, 1.0, smoothstep(0.0, 0.07, e));' +                                   // soft dark edge
+            ' c += vec3(0.06) * max(0.0, 1.0 - abs(vUv2.x - vUv2.y * 0.55 - 0.30) / 0.10);' +   // glass sheen
+            ' gl_FragColor = vec4(c, 1.0);\n' +
+            ' #include <tonemapping_fragment>\n' +
+            (cs ? ' #include <' + cs + '>\n' : '') +
+            '}'
+        });
+        const mesh = this.mesh = new T.Mesh(new T.PlaneGeometry(W, H), mat);
+        holder.add(mesh);
+        mesh.onBeforeRender = function (renderer, scene, camera) { self.reflect(renderer, scene, camera); };
+
+        /* ---- my own avatar: hidden in normal view, drawn only inside the mirror ---- */
+        const proxy = this.proxy = document.createElement('a-entity');
+        proxy.setAttribute('visible', 'false');
+        proxy.setAttribute('remote-monkey', '');
+        this.el.sceneEl.appendChild(proxy);
+
+        // sharper (but cheaper) reflection while in VR
+        this.onVR = function () { self.rt.setSize(640, Math.round(640 * H / W)); };
+        this.offVR = function () { self.rt.setSize(self.rtW, self.rtH); };
+        this.el.sceneEl.addEventListener('enter-vr', this.onVR);
+        this.el.sceneEl.addEventListener('exit-vr', this.offVR);
+      },
+
+      remove: function () {
+        this.el.sceneEl.removeEventListener('enter-vr', this.onVR);
+        this.el.sceneEl.removeEventListener('exit-vr', this.offVR);
+        if (this.proxy && this.proxy.parentNode) this.proxy.parentNode.removeChild(this.proxy);
+        if (this.rt) this.rt.dispose();
+      },
+
+      // Keep my hidden avatar glued to me (same data the other players get).
+      tick: function (time) {
+        const rig = this.rig, proxy = this.proxy; if (!rig || !proxy) return;
+        const mk = proxy.components && proxy.components['remote-monkey']; if (!mk || !mk.setTarget) return;
+        const S = this.s, rp = rig.object3D.position;
+        this.holder.getWorldPosition(S.mp);
+        if (Math.hypot(rp.x - S.mp.x, rp.z - S.mp.z) > this.data.range + 6 || Math.abs(rp.y - S.mp.y) > 6) return;   // far away: nothing to show
+        let yaw = rig.object3D.rotation.y;
+        if (this.head && this.head.object3D) {
+          this.head.object3D.getWorldQuaternion(S.qa); S.ea.setFromQuaternion(S.qa, 'YXZ'); yaw = S.ea.y;
+        }
+        const cj = window.JungleClimbing;
+        mk.setTarget(rp.x, rp.y, rp.z, yaw, cj ? [cj.x, cj.z] : null);
+        this.proxyReady = true;
+        // fur colour / hat / scarf / lion mane follow your profile
+        const P = window.JungleProfile;
+        if (P && P.equipped) {
+          const want = { color: P.hex, hat: P.equipped.hat || '', scarf: P.equipped.scarf || '', lion: !!window.JungleLionMe };
+          const diff = {}; let any = false;
+          Object.keys(want).forEach(k => { if (this.look[k] !== want[k]) { this.look[k] = want[k]; diff[k] = want[k]; any = true; } });
+          if (any) proxy.setAttribute('remote-monkey', diff);
+        }
+        // the mouth moves when you talk on the mic
+        const ms = window.JungleMicStream;
+        if (ms && ms !== this.micStream && mk.setAudioStream) { this.micStream = ms; mk.setAudioStream(ms); }
+      },
+
+      // Called by three.js right before the glass is drawn (once per eye in VR).
+      reflect: function (renderer, scene, camera) {
+        const T = AFRAME.THREE, S = this.s, mesh = this.mesh, u = this.glass.uniforms;
+        u.uOn.value = 0;
+        if (this.failed || !this.proxyReady) return;
+        mesh.updateMatrixWorld();
+        S.rPos.setFromMatrixPosition(mesh.matrixWorld);
+        S.cPos.setFromMatrixPosition(camera.matrixWorld);
+        S.rot.extractRotation(mesh.matrixWorld);
+        S.normal.set(0, 0, 1).applyMatrix4(S.rot);
+        S.view.subVectors(S.rPos, S.cPos);
+        if (S.view.dot(S.normal) > 0) return;                        // looking at the back of the mirror
+        if (S.view.lengthSq() > this.data.range * this.data.range) return;   // too far away to bother
+        S.view.reflect(S.normal).negate(); S.view.add(S.rPos);
+
+        S.rot.extractRotation(camera.matrixWorld);
+        S.look.set(0, 0, -1).applyMatrix4(S.rot).add(S.cPos);
+        S.target.subVectors(S.rPos, S.look).reflect(S.normal).negate().add(S.rPos);
+
+        const vc = S.cam;
+        vc.position.copy(S.view);
+        vc.up.set(0, 1, 0).applyMatrix4(S.rot).reflect(S.normal);
+        vc.lookAt(S.target);
+        vc.far = camera.far;
+        vc.updateMatrixWorld();
+        vc.projectionMatrix.copy(camera.projectionMatrix);
+
+        // texture matrix: where each point of the glass lands in the reflection image
+        S.texM.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+        S.texM.multiply(vc.projectionMatrix); S.texM.multiply(vc.matrixWorldInverse); S.texM.multiply(mesh.matrixWorld);
+        u.textureMatrix.value.copy(S.texM);
+
+        // oblique near plane = the glass itself, so the wall behind the mirror is never drawn
+        S.plane.setFromNormalAndCoplanarPoint(S.normal, S.rPos); S.plane.applyMatrix4(vc.matrixWorldInverse);
+        S.clip.set(S.plane.normal.x, S.plane.normal.y, S.plane.normal.z, S.plane.constant);
+        const pm = vc.projectionMatrix, el = pm.elements;
+        S.q.x = (Math.sign(S.clip.x) + el[8]) / el[0];
+        S.q.y = (Math.sign(S.clip.y) + el[9]) / el[5];
+        S.q.z = -1.0;
+        S.q.w = (1.0 + el[10]) / el[14];
+        S.clip.multiplyScalar(2.0 / S.clip.dot(S.q));
+        el[2] = S.clip.x; el[6] = S.clip.y; el[10] = S.clip.z + 1.0 - 0.003; el[14] = S.clip.w;
+
+        // what is visible only inside the mirror: my avatar. What is hidden: my first-person rig, name tags.
+        const now = performance.now();
+        if (now - this.tagT > 600) {
+          this.tagT = now;
+          this.tags = Array.prototype.map.call(document.querySelectorAll('[jvr-billboard]'), e => e.object3D).filter(Boolean);
+        }
+        const rigO = this.rig.object3D, proxyO = this.proxy.object3D;
+        const rigVis = rigO.visible, proxyVis = proxyO.visible, tags = this.tags, tagVis = tags.map(o => o.visible);
+        const skyEnc = window.JungleSkyEnc, prevEnc = skyEnc ? skyEnc.value : 1;
+        rigO.visible = false; proxyO.visible = true; tags.forEach(o => { o.visible = false; });
+        mesh.visible = false; if (skyEnc) skyEnc.value = 0;      // the sky is colour-encoded once, by the glass shader
+
+        const prevTarget = renderer.getRenderTarget(), prevXr = renderer.xr.enabled, prevShadow = renderer.shadowMap.autoUpdate;
+        renderer.xr.enabled = false; renderer.shadowMap.autoUpdate = false;
+        try {
+          renderer.setRenderTarget(this.rt);
+          renderer.state.buffers.depth.setMask(true);
+          if (renderer.autoClear === false) renderer.clear();
+          renderer.render(scene, vc);
+          u.uOn.value = 1;
+        } catch (err) {
+          this.failed = true; console.warn('Mirror reflection switched off', err);
+        } finally {
+          renderer.xr.enabled = prevXr; renderer.shadowMap.autoUpdate = prevShadow;
+          renderer.setRenderTarget(prevTarget);
+          if (camera.viewport) renderer.state.viewport(camera.viewport);
+          mesh.visible = true; if (skyEnc) skyEnc.value = prevEnc;
+          rigO.visible = rigVis; proxyO.visible = proxyVis;
+          tags.forEach((o, i) => { o.visible = tagVis[i]; });
+        }
+      }
+    });
   </script>
 
 </body>
