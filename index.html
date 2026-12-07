@@ -289,11 +289,44 @@
       return Math.abs(x) >= 5.7 && Math.abs(x) <= 9.7 && z >= -13.5 && z <= -10.5;
     }
     // Ground height: flat in the middle (lobby area), rolling hills toward the edges
-    function heightAt(x, z) {
+    function baseHeight(x, z) {
       const d = Math.hypot(x, z);
       const t = sstep(16, 48, d);
       const n = Math.sin(x * 0.11) * Math.cos(z * 0.13) * 2.0 + Math.sin(x * 0.23 + z * 0.17) * 1.0;
       return Math.max(0, t * (2.5 + n * 1.5 + (d - 16) * 0.06));
+    }
+    // New map features
+    const WALL_R = 82, WATER_Y = -0.35, CAVE_R = 9;
+    const STAIR = { hw: 1.1, z0: -6.6, n: 24, tread: 0.5, top: 6.25 };
+    const PONDS = [{ x: -24, z: 13, r: 6 }, { x: 25, z: 20, r: 5 }, { x: 2, z: 31, r: 5.5 }];
+    const CAVES = [{ x: -50, z: 25 }, { x: 47, z: -33 }];
+    const CAVE_PAD = CAVES.map(function (c) { return { x: c.x, z: c.z, h: baseHeight(c.x, c.z) }; });
+    function heightAt(x, z) {
+      let h = baseHeight(x, z);
+      for (const p of PONDS) {                       // ponds: smooth bowls dug into the ground
+        const d = Math.hypot(x - p.x, z - p.z);
+        if (d < p.r + 5) h += (-1.3 - h) * (1 - sstep(p.r * 0.35, p.r + 4, d));
+      }
+      for (const c of CAVE_PAD) {                    // cave sites: flat floor blending into the hills
+        const d = Math.hypot(x - c.x, z - c.z);
+        if (d < CAVE_R + 9) h += (c.h - h) * (1 - sstep(CAVE_R, CAVE_R + 9, d));
+      }
+      return h;
+    }
+    // Staircase: stepped floor from the ground (z=5.4) up to the treehouse door (z=-6.6)
+    function stairHeightAt(x, z) {
+      const S = STAIR;
+      if (Math.abs(x) > S.hw + 0.2 || z < S.z0 || z > S.z0 + S.n * S.tread) return -1;
+      return Math.max(0, S.top - (Math.floor((z - S.z0) / S.tread) + 1) * (S.top / S.n));
+    }
+    // True if (x, z) is somewhere we do not want trees, rocks or bushes
+    function nearFeature(x, z, pad) {
+      for (const p of PONDS) if (Math.hypot(x - p.x, z - p.z) < p.r + 4 + pad) return true;
+      for (const c of CAVES) if (Math.hypot(x - c.x, z - c.z) < CAVE_R + 3 + pad) return true;
+      return Math.abs(x) < 3 + pad && z > -8 && z < 8;     // stair corridor
+    }
+    function nearHouse(x, z, m) {
+      return Math.hypot(x, z + 12) < 7 + m || Math.hypot(x + 14, z + 12) < 6 + m || Math.hypot(x - 14, z + 12) < 6 + m;
     }
 
     /* ------------------------------------------------------------------
@@ -351,7 +384,7 @@
         root.add(sun);
 
         /* ---------- Ground (low-poly, per-triangle colors) ---------- */
-        const gGeo = new T.PlaneGeometry(180, 180, 56, 56);
+        const gGeo = new T.PlaneGeometry(180, 180, 90, 90);
         gGeo.rotateX(-Math.PI / 2);
         const gp = gGeo.attributes.position;
         for (let i = 0; i < gp.count; i++) gp.setY(i, heightAt(gp.getX(i), gp.getZ(i)));
@@ -367,7 +400,8 @@
           const cx = (fp.getX(i) + fp.getX(i + 1) + fp.getX(i + 2)) / 3;
           const cz = (fp.getZ(i) + fp.getZ(i + 1) + fp.getZ(i + 2)) / 3;
           const d = Math.hypot(cx, cz);
-          gc.set(d < 14 ? pick(lobbyCols) : (y > 2.5 ? pick(highCols) : pick(lowCols)));
+          const inCave = CAVES.some(function (c) { return Math.hypot(cx - c.x, cz - c.z) < CAVE_R + 2; });
+          gc.set(y < -0.1 ? pick(['#7d7052', '#6c6249', '#8a7c58']) : inCave ? pick(['#6d6254', '#7a6e5c', '#5f5648']) : y < 0.15 && d > 14 && nearFeature(cx, cz, -3) ? pick(['#9a8f62', '#a89c6c']) : d < 14 ? pick(lobbyCols) : (y > 2.5 ? pick(highCols) : pick(lowCols)));
           for (let k = 0; k < 3; k++) {
             colors[(i + k) * 3] = gc.r; colors[(i + k) * 3 + 1] = gc.g; colors[(i + k) * 3 + 2] = gc.b;
           }
@@ -417,7 +451,7 @@
           const r = 16 + rng() * 56;
           const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
           let ok = true;
-          if (Math.hypot(x + 14, z + 12) < 8 || Math.hypot(x - 14, z + 12) < 8) ok = false;
+          if (Math.hypot(x + 14, z + 12) < 8 || Math.hypot(x - 14, z + 12) < 8 || nearFeature(x, z, 2)) ok = false;
           for (const p of placed) {
             if (Math.hypot(x - p.x, z - p.z) < p.r + 2.5) { ok = false; break; }
           }
@@ -444,6 +478,7 @@
             const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
             if (Math.hypot(x - LOBBY.x, z - LOBBY.z) < 5.5) continue;  // keep lobby tree base clear
             if (Math.hypot(x - 0, z - 8) < 2.5) continue;               // keep spawn point clear
+            if (nearFeature(x, z, 0)) continue;
             out.push(build(x, z));
           }
           return out;
@@ -507,11 +542,176 @@
         roof.position.set(LOBBY.x, PY + 4.95, LOBBY.z);
         root.add(roof);
 
-        // Decorative steps/ramp up to the treehouse platform.
-        for (let i = 0; i < 6; i++) {
-          const step = new T.Mesh(new T.BoxGeometry(2.4, 0.28, 1.05), wood);
-          step.position.set(0, 0.45 + i * 0.92, -5.0 - i * 1.05);
-          root.add(step);
+        /* ---------- Stairs up to the treehouse (wide, shallow, with grippable rails) ---------- */
+        {
+          const S = STAIR, rise = S.top / S.n, zEnd = S.z0 + S.n * S.tread;
+          const stepMat = new T.MeshLambertMaterial({ color: 0xc48a4c, flatShading: true });
+          for (let k = 0; k < S.n - 1; k++) {
+            const h = S.top - (k + 1) * rise, zc = S.z0 + (k + 0.5) * S.tread;
+            const b = new T.Mesh(new T.BoxGeometry(S.hw * 2, h, S.tread + 0.02), k % 2 ? wood : stepMat);
+            b.position.set(0, h / 2, zc); root.add(b);
+            const lip = new T.Mesh(new T.BoxGeometry(S.hw * 2 + 0.1, 0.05, 0.08), darkWood);
+            lip.position.set(0, h + 0.01, zc + S.tread / 2 - 0.04); root.add(lip);
+          }
+          const up = new T.Vector3(0, 1, 0);
+          const invisible = new T.MeshBasicMaterial({ visible: false, side: T.DoubleSide });
+          [-1, 1].forEach((s) => {
+            const x = s * (S.hw + 0.2);
+            const a = new T.Vector3(x, 1.0, zEnd), b = new T.Vector3(x, S.top + 1.0, S.z0), len = a.distanceTo(b);
+            const rail = new T.Mesh(new T.CylinderGeometry(0.09, 0.09, len, 8), wood);
+            rail.position.copy(a).add(b).multiplyScalar(0.5);
+            rail.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
+            root.add(rail);
+            const grip = new T.Mesh(new T.CylinderGeometry(0.55, 0.55, len, 8), invisible);  // big forgiving grab zone
+            rail.add(grip); this.collisionMeshes.push(grip);
+            for (let k = 0; k <= S.n; k += 3) {
+              const hh = Math.max(0, S.top - k * rise) + 1.0;
+              const post = new T.Mesh(new T.BoxGeometry(0.13, hh, 0.13), darkWood);
+              post.position.set(x, hh / 2, S.z0 + k * S.tread); root.add(post);
+            }
+          });
+        }
+
+        /* ---------- Ponds: water, shore stones, reeds, lily pads ---------- */
+        const shoreR = (p, a) => {
+          let r = 0.5;
+          while (r < p.r + 6 && heightAt(p.x + Math.cos(a) * r, p.z + Math.sin(a) * r) < WATER_Y + 0.05) r += 0.25;
+          return r;
+        };
+        const waterMat = new T.MeshLambertMaterial({ color: 0x3f93b0, flatShading: true, transparent: true, opacity: 0.8 });
+        const pondRocks = [], reeds = [], pads = [], blooms = [];
+        const reedCols = ['#6a8a3a', '#7d9a45', '#587a35'];
+        PONDS.forEach((p) => {
+          const w = new T.Mesh(new T.CircleGeometry(p.r + 1.5, 24), waterMat);
+          w.rotation.x = -Math.PI / 2; w.position.set(p.x, WATER_Y, p.z); root.add(w);
+          for (let i = 0; i < 22; i++) {
+            const a = i / 22 * 6.283 + rng() * 0.2, sr = shoreR(p, a), s = 0.35 + rng() * 0.6, rr = sr + 0.2 + rng() * 0.8;
+            const x = p.x + Math.cos(a) * rr, z = p.z + Math.sin(a) * rr;
+            pondRocks.push({ x: x, y: heightAt(x, z) + s * 0.1, z: z, ry: rng() * 6, sx: s, sy: s * 0.6, sz: s * 0.9, c: pick(rockCols) });
+            for (let j = 0; j < 3; j++) {
+              const q = sr - 0.3 + rng() * 0.6, rx = p.x + Math.cos(a + (rng() - 0.5) * 0.2) * q, rz = p.z + Math.sin(a + (rng() - 0.5) * 0.2) * q;
+              reeds.push({ x: rx, y: Math.min(heightAt(rx, rz), WATER_Y) - 0.1, z: rz, rz: (rng() - 0.5) * 0.25, sx: 1, sy: 0.9 + rng() * 1.1, sz: 1, c: pick(reedCols) });
+            }
+          }
+          for (let i = 0; i < 9; i++) {
+            const a = rng() * 6.283, q = shoreR(p, a) * 0.8 * Math.sqrt(rng()), x = p.x + Math.cos(a) * q, z = p.z + Math.sin(a) * q, s = 0.35 + rng() * 0.25;
+            pads.push({ x: x, y: WATER_Y + 0.03, z: z, sx: s, sy: 1, sz: s, c: '#3f7d3a' });
+            if (i % 3 === 0) blooms.push({ x: x, y: WATER_Y + 0.12, z: z, sx: 0.12, sy: 0.1, sz: 0.12, c: pick(['#ff9ec4', '#ffffff']) });
+          }
+        });
+        makeInstanced(new T.DodecahedronGeometry(1, 0), flatMat(), pondRocks);
+        const reedGeo = new T.CylinderGeometry(0.025, 0.04, 1, 4); reedGeo.translate(0, 0.5, 0);
+        makeInstanced(reedGeo, flatMat(), reeds);
+        makeInstanced(new T.CylinderGeometry(1, 1, 0.03, 9), flatMat(), pads);
+        makeInstanced(new T.OctahedronGeometry(1, 0), flatMat(), blooms);
+
+        /* ---------- Caves: rock arch tunnels with glowing crystals ---------- */
+        const caveCols = ['#6d6a62', '#7a766b', '#5f5d57', '#85806f'];
+        CAVES.forEach((c, ci) => {
+          const ang = Math.atan2(c.z, c.x), ux = Math.cos(ang), uz = Math.sin(ang), vx = -uz, vz = ux, gy = CAVE_PAD[ci].h;
+          const rocks = [];
+          const put = (u, v, y, s, sy) => {
+            rocks.push({ x: c.x + ux * u + vx * v, y: gy + y, z: c.z + uz * u + vz * v, ry: rng() * 6.28, rx: (rng() - 0.5) * 0.4,
+                         sx: s * 1.1, sy: s * sy, sz: s, c: pick(caveCols) });
+          };
+          [-5, -3.2, -1.4, 0.4, 2.2, 4].forEach((u) => {          // arch ribs
+            for (let i = 0; i <= 6; i++) {
+              const th = i * Math.PI / 6, s = 1.15 + rng() * 0.5;
+              put(u, Math.cos(th) * 2.9, Math.sin(th) * 3.0 - 0.2, s, 0.7);
+              if (i === 0 || i === 6) this.treeObstacles.push({ x: c.x + ux * u + vx * Math.cos(th) * 2.9, z: c.z + uz * u + vz * Math.cos(th) * 2.9, r: 0.9 });
+            }
+          });
+          for (let v = -2.5; v <= 2.5; v += 1.25) [0.5, 1.8, 2.8].forEach((y) => put(4.7, v, y, 1.3, 0.8));   // back wall
+          for (let v = -2; v <= 2; v += 2) this.treeObstacles.push({ x: c.x + ux * 4.7 + vx * v, z: c.z + uz * 4.7 + vz * v, r: 1.1 });
+          for (let i = 0; i < 11; i++) put(-3 + rng() * 8, (rng() - 0.5) * 8, 4.4 + rng() * 1.2, 1.9 + rng() * 1.0, 0.55);  // hill on top
+          makeInstanced(new T.DodecahedronGeometry(1, 0), flatMat(), rocks);
+          const g = new T.Group(); g.position.set(c.x, gy, c.z); g.rotation.y = -ang; root.add(g);   // local x = into the hill
+          const floor = new T.Mesh(new T.BoxGeometry(9.6, 0.05, 5.2), new T.MeshLambertMaterial({ color: 0x2f2c27, flatShading: true }));
+          floor.position.set(-0.2, 0.03, 0); g.add(floor);
+          const glow = [0x7df9ff, 0xb388ff, 0xff8fd8];
+          for (let i = 0; i < 7; i++) {
+            const h = 0.5 + rng() * 0.9, cr = new T.Mesh(new T.OctahedronGeometry(0.22, 0), new T.MeshBasicMaterial({ color: glow[i % 3] }));
+            cr.scale.set(1, h / 0.22 * 0.8, 1); cr.position.set(3.4 + rng() * 0.9, h * 0.4, (rng() - 0.5) * 3.6); cr.rotation.z = (rng() - 0.5) * 0.5; g.add(cr);
+          }
+          const lamp = new T.PointLight(0x88e6ff, 1.2, 9); lamp.position.set(3, 1.6, 0); g.add(lamp);
+        });
+
+        /* ---------- Pine trees, boulders, grass tufts, mushrooms, logs, stumps ---------- */
+        {
+          const pineT = [], pineL = [], pc = ['#2a5238', '#33603f', '#3b6b43', '#244a35'];
+          for (let tries = 0, n = 0; tries < 500 && n < 40; tries++) {
+            const ang = rng() * 6.283, r = 20 + rng() * 56, x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+            if (nearFeature(x, z, 3) || nearHouse(x, z, 3) || placed.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 2.5)) continue;
+            const y = heightAt(x, z), h = 6 + rng() * 6, w = 0.22 + rng() * 0.1, col = pick(pc);
+            pineT.push({ x: x, y: y - 0.2, z: z, sx: w, sy: h * 0.45, sz: w, c: '#5a4030' });
+            for (let l = 0; l < 4; l++) {
+              const f = l / 3, rad = (1 - f * 0.7) * (2.1 + h * 0.08);
+              pineL.push({ x: x, y: y + h * (0.2 + f * 0.55), z: z, ry: rng() * 6, sx: rad, sy: h * 0.3, sz: rad, c: col });
+            }
+            placed.push({ x: x, z: z, r: 1.6 }); this.treeObstacles.push({ x: x, z: z, r: 0.5 }); n++;
+          }
+          const pt = new T.CylinderGeometry(0.75, 1, 1, 6); pt.translate(0, 0.5, 0);
+          const cone = new T.ConeGeometry(1, 1, 7); cone.translate(0, 0.5, 0);
+          makeInstanced(pt, flatMat(), pineT); makeInstanced(cone, flatMat(), pineL);
+
+          const bould = [];
+          for (let c = 0, t = 0; c < 16 && t < 300; t++) {
+            const ang = rng() * 6.283, r = 14 + rng() * 58, cx = Math.cos(ang) * r, cz = Math.sin(ang) * r;
+            if (nearFeature(cx, cz, 3) || nearHouse(cx, cz, 3)) continue;
+            c++;
+            const big = 1.6 + rng() * 1.4, n = 3 + Math.floor(rng() * 4);
+            for (let i = 0; i < n; i++) {
+              const s = i === 0 ? big : 0.45 + rng() * 0.9, x = cx + (i ? (rng() - 0.5) * big * 3 : 0), z = cz + (i ? (rng() - 0.5) * big * 3 : 0);
+              bould.push({ x: x, y: heightAt(x, z) + s * 0.25, z: z, ry: rng() * 6.28, rx: (rng() - 0.5) * 0.5, rz: (rng() - 0.5) * 0.4,
+                           sx: s * 1.1, sy: s * (0.6 + rng() * 0.5), sz: s, c: pick(rockCols) });
+            }
+            this.treeObstacles.push({ x: cx, z: cz, r: big * 0.8 });
+          }
+          makeInstanced(new T.DodecahedronGeometry(1, 0), flatMat(), bould);
+
+          const tufts = [], stems = [], caps = [], logs = [], stumps = [];
+          const grassCols = ['#4f8a3c', '#62a047', '#3f7a38', '#75a84c'];
+          const spot = (rMin, rMax, fn, n) => {
+            for (let t = 0, c = 0; t < n * 4 && c < n; t++) {
+              const ang = rng() * 6.283, r = rMin + rng() * (rMax - rMin), x = Math.cos(ang) * r, z = Math.sin(ang) * r;
+              if (nearFeature(x, z, 0) || nearHouse(x, z, 1) || Math.hypot(x, z - 8) < 2.5) continue;
+              c++; fn(x, z, heightAt(x, z));
+            }
+          };
+          spot(3, 74, (x, z, y) => { const s = 0.8 + rng() * 0.9;
+            tufts.push({ x: x, y: y, z: z, ry: rng() * 6, rx: (rng() - 0.5) * 0.3, sx: s, sy: 0.7 + rng() * 1.0, sz: s, c: pick(grassCols) }); }, 420);
+          spot(6, 60, (x, z, y) => { const s = 0.08 + rng() * 0.1, hh = s * 3.5, col = pick(['#d8452f', '#c8872f', '#e8e0c8']);
+            stems.push({ x: x, y: y, z: z, sx: s * 0.45, sy: hh, sz: s * 0.45, c: '#e9e1cc' });
+            caps.push({ x: x, y: y + hh, z: z, sx: s * 1.5, sy: s * 1.1, sz: s * 1.5, c: col }); }, 28);
+          spot(10, 70, (x, z, y) => { const L = 2.5 + rng() * 2.5, w = 0.22 + rng() * 0.12;
+            logs.push({ x: x, y: y + w * 0.7, z: z, ry: rng() * 6.28, sx: w, sy: w, sz: L, c: '#6b4a32' }); }, 12);
+          spot(10, 70, (x, z, y) => { const w = 0.4 + rng() * 0.3;
+            stumps.push({ x: x, y: y - 0.1, z: z, sx: w, sy: 0.5 + rng() * 0.4, sz: w, c: '#78563a' }); }, 10);
+          const tuft = new T.ConeGeometry(0.14, 0.55, 4); tuft.translate(0, 0.275, 0);
+          const stem = new T.CylinderGeometry(1, 1, 1, 6); stem.translate(0, 0.5, 0);
+          const cap = new T.SphereGeometry(1, 8, 4, 0, 6.283, 0, 1.571);
+          const log = new T.CylinderGeometry(1, 1, 1, 7); log.rotateX(Math.PI / 2);
+          makeInstanced(tuft, flatMat(), tufts); makeInstanced(stem, flatMat(), stems); makeInstanced(cap, flatMat(), caps);
+          makeInstanced(log, flatMat(), logs); makeInstanced(stem, flatMat(), stumps);
+        }
+
+        /* ---------- Stone wall around the whole map ---------- */
+        {
+          const stoneCols = ['#8a8780', '#7b7a73', '#9a968a', '#6d6c66', '#8f8a7c'], mossCols = ['#6f7a62', '#7b8068', '#6a7360'];
+          const N = 96, blocks = [], arc = 2 * Math.PI * WALL_R / N;
+          for (let l = 0; l < 4; l++) {
+            for (let i = 0; i < N; i++) {
+              const a = (i + (l % 2) * 0.5) / N * 6.283, x = Math.cos(a) * WALL_R, z = Math.sin(a) * WALL_R;
+              blocks.push({ x: x, y: heightAt(x, z) - 2 + l * 4.6, z: z, ry: -a - Math.PI / 2, sx: arc + 0.3, sy: 4.7, sz: 2.8 + rng() * 0.4,
+                            c: pick(l === 0 ? mossCols : stoneCols) });
+            }
+          }
+          for (let i = 0; i < 48; i++) {                    // battlements on top
+            const a = (i + 0.25) / 48 * 6.283, x = Math.cos(a) * WALL_R, z = Math.sin(a) * WALL_R;
+            blocks.push({ x: x, y: heightAt(x, z) - 2 + 18.4, z: z, ry: -a - Math.PI / 2, sx: arc * 1.0, sy: 2.2, sz: 3.0, c: pick(stoneCols) });
+          }
+          const bg = new T.BoxGeometry(1, 1, 1); bg.translate(0, 0.5, 0);
+          makeInstanced(bg, flatMat(), blocks);
         }
 
         /* ---------- Walls, side rooms (shop + hangout) and bridges ---------- */
@@ -867,7 +1067,7 @@
 
       floorHeightAt: function (x, z) {
         // Treehouse decks and bridges top out at y=6.25; elsewhere use natural jungle terrain.
-        return onDeckAt(x, z) ? 6.25 : heightAt(x, z);
+        return Math.max(onDeckAt(x, z) ? 6.25 : heightAt(x, z), stairHeightAt(x, z));
       },
 
       startGame: function (forceRestart) {
@@ -987,9 +1187,21 @@
           }
         }
 
+        // Stone wall around the map: nobody can leave.
+        const rr = Math.hypot(rig.position.x, rig.position.z), maxR = WALL_R - 2.2;
+        if (rr > maxR) {
+          const nx = rig.position.x / rr, nz = rig.position.z / rr;
+          rig.position.x = nx * maxR; rig.position.z = nz * maxR;
+          const out = this.velocity.x * nx + this.velocity.z * nz;
+          if (out > 0) { this.velocity.x -= out * nx; this.velocity.z -= out * nz; }
+        }
+
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) {
-          rig.position.y = floorY;
+          const gap = floorY - rig.position.y;
+          // Walking up small steps glides smoothly; real falls and big jumps still snap.
+          if (gap > 0.45 || this.velocity.y < -2) rig.position.y = floorY;
+          else rig.position.y += Math.min(gap, 9 * dt);
           if (this.velocity.y < 0) this.velocity.y = 0;
         }
 
