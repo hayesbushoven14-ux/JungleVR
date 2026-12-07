@@ -2517,7 +2517,11 @@
         if (!ctx) {
           ctx = new AC();
           master = ctx.createGain(); master.gain.value = 0.58; master.connect(ctx.destination);
-          musicBus = ctx.createGain(); musicBus.gain.value = 0.20; musicBus.connect(master);
+          musicBus = ctx.createGain(); musicBus.gain.value = 0.55;
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -16; comp.knee.value = 8; comp.ratio.value = 5;
+          comp.attack.value = 0.004; comp.release.value = 0.16;
+          musicBus.connect(comp); comp.connect(master);
         }
         if (ctx.state === 'suspended') ctx.resume();
         return true;
@@ -2532,41 +2536,192 @@
         osc.start(when); osc.stop(when + duration + 0.03);
         return osc;
       }
+      /* ---------- Upbeat sequenced music (all synthesized, no samples) ----------
+         128 BPM, four-on-the-floor kick, claps, bouncy wobble bass, arps, chord
+         stabs and a lead hook. It cycles through sections (intro > build > DROP >
+         DROP 2 > breakdown ...) and modulates up in key every loop. When you are
+         the lion in tag, it speeds up to 140 BPM and skips the breakdowns. */
+      const SECTIONS = {
+        intro: { kick: 1, hat: 1, clap: 0, bass: 'pluck', arp: 0, stab: 0, lead: 0, pad: 0 },
+        build: { kick: 1, hat: 2, clap: 1, bass: 'pluck', arp: 1, stab: 0, lead: 0, pad: 1, riser: 1 },
+        drop:  { kick: 1, hat: 2, clap: 1, bass: 'wobble', arp: 0, stab: 1, lead: 1, pad: 0, crash: 1 },
+        drop2: { kick: 1, hat: 2, clap: 1, bass: 'wobble', arp: 1, stab: 1, lead: 2, pad: 0, crash: 1, prog: 1 },
+        brk:   { kick: 0, hat: 0, clap: 0, bass: 'off',    arp: 1, stab: 0, lead: 0, pad: 1 }
+      };
+      const SONG = ['intro', 'build', 'drop', 'drop2', 'brk', 'build', 'drop', 'drop2'];
+      const BARS_PER_SECTION = 4;
+      const PROGS = [
+        [{ r: 0, m: 1 }, { r: -4, m: 0 }, { r: -9, m: 0 }, { r: -2, m: 0 }],   // Am F C G
+        [{ r: 0, m: 1 }, { r: -4, m: 0 }, { r: -2, m: 0 }, { r: -5, m: 0 }]    // Am F G E
+      ];
+      const KEY_SHIFTS = [0, 2, 4, 1];
+      const PENT = [0, 3, 5, 7, 10, 12, 15, 17, 19];
+      const BASS_PAT = [[0, 0, 2], [3, 0, 1], [6, 12, 1], [8, 0, 2], [11, 7, 1], [14, 12, 1]];
+      const ARP_SHAPE = [0, 1, 2, 3, 2, 1, 2, 3];
+      let seqTimer = null, nextTime = 0, step = 0, barNum = 0, songPos = 0, barInSec = 0, keyLoop = 0;
+      let melody = [], noiseBuf = null;
+      const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+
+      function getNoise() {
+        if (!noiseBuf) {
+          noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+          const d = noiseBuf.getChannelData(0);
+          for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        }
+        return noiseBuf;
+      }
+      function noiseHit(t, dur, ftype, freq, vol, q) {
+        const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        s.buffer = getNoise(); f.type = ftype; f.frequency.value = freq; f.Q.value = q || 0.7;
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        s.connect(f); f.connect(g); g.connect(musicBus); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
+      }
+      function kick(t) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(165, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.13);
+        g.gain.setValueAtTime(1.0, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+        o.connect(g); g.connect(musicBus); o.start(t); o.stop(t + 0.33);
+        noiseHit(t, 0.02, 'highpass', 3000, 0.25);
+      }
+      function clap(t, vol) {
+        [0, 0.011, 0.022].forEach(function (d) { noiseHit(t + d, 0.03, 'bandpass', 1600, vol * 0.6, 1.1); });
+        noiseHit(t + 0.03, 0.17, 'bandpass', 1400, vol, 0.9);
+      }
+      function hat(t, open, vol) { noiseHit(t, open ? 0.16 : 0.04, 'highpass', 7500, vol); }
+      function voice(t, freq, dur, type, vol, cutoff, attack) {
+        const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        o.type = type; o.frequency.setValueAtTime(freq, t);
+        f.type = 'lowpass'; f.frequency.setValueAtTime(cutoff, t); f.frequency.exponentialRampToValueAtTime(Math.max(200, cutoff * 0.25), t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + (attack || 0.006));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(f); f.connect(g); g.connect(musicBus); o.start(t); o.stop(t + dur + 0.03);
+      }
+      function bassNote(t, midi, dur, wobble, stepDur) {
+        const freq = mtof(midi);
+        const o = ctx.createOscillator(), sub = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        o.type = 'sawtooth'; o.frequency.value = freq; sub.type = 'sine'; sub.frequency.value = freq;
+        f.type = 'lowpass'; f.Q.value = wobble ? 9 : 4; f.frequency.value = wobble ? 500 : 650;
+        if (wobble) {
+          const lfo = ctx.createOscillator(), depth = ctx.createGain();
+          lfo.type = 'sine'; lfo.frequency.value = 1 / (stepDur * 3);   // triplet-ish wub
+          depth.gain.value = 420; lfo.connect(depth); depth.connect(f.frequency);
+          lfo.start(t); lfo.stop(t + dur + 0.05);
+        } else {
+          f.frequency.setValueAtTime(1400, t); f.frequency.exponentialRampToValueAtTime(260, t + dur);
+        }
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.5, t + 0.008);
+        g.gain.setValueAtTime(0.5, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(f); sub.connect(g); f.connect(g); g.connect(musicBus);
+        o.start(t); sub.start(t); o.stop(t + dur + 0.03); sub.stop(t + dur + 0.03);
+      }
+      function crash(t) { noiseHit(t, 1.2, 'highpass', 5000, 0.35); }
+      function riser(t, dur) {
+        const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        s.buffer = getNoise(); s.loop = true; f.type = 'bandpass'; f.Q.value = 2.5;
+        f.frequency.setValueAtTime(300, t); f.frequency.exponentialRampToValueAtTime(7000, t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.4, t + dur);
+        g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.03);
+        s.connect(f); f.connect(g); g.connect(musicBus); s.start(t); s.stop(t + dur + 0.05);
+      }
+      function makeMelody(keyMidi, density) {
+        const rhythm = [0, 3, 6, 8, 11, 14], out = [];
+        rhythm.forEach(function (st) {
+          if (Math.random() < density) out.push([st, PENT[Math.floor(Math.random() * PENT.length)]]);
+        });
+        return out;
+      }
+      function scheduleStep(t, st, stepDur) {
+        const secName = SONG[songPos], sec = SECTIONS[secName];
+        const prog = PROGS[sec.prog || 0], chord = prog[barNum % 4];
+        const keyMidi = 45 + KEY_SHIFTS[keyLoop % KEY_SHIFTS.length];
+        const root = keyMidi + chord.r, third = chord.m ? 3 : 4;
+        const lastBar = barInSec === BARS_PER_SECTION - 1;
+
+        if (st === 0 && barInSec === 0) {
+          if (sec.crash) crash(t);
+          if (sec.lead) melody = makeMelody(keyMidi, sec.lead === 2 ? 0.95 : 0.7);
+        }
+        if (st === 0 && lastBar && sec.riser) riser(t, stepDur * 16);
+
+        // Drums
+        if (sec.kick && st % 4 === 0) kick(t);
+        if (sec.kick && lastBar && songPos % 2 === 1 && st === 14) kick(t);   // extra kick into the drop
+        if (sec.clap && (st === 4 || st === 12)) clap(t, 0.45);
+        if (sec.hat === 1 && st % 4 === 2) hat(t, true, 0.12);
+        if (sec.hat === 2) {
+          if (st % 4 === 2) hat(t, true, 0.16);
+          else hat(t, false, st % 2 ? 0.05 : 0.08);
+        }
+        if (sec.riser && lastBar && st >= 8) clap(t, 0.12 + (st - 8) * 0.045);   // snare-roll build
+
+        // Bass
+        if (sec.bass !== 'off') {
+          BASS_PAT.forEach(function (p) {
+            if (p[0] === st) bassNote(t, root + p[1], stepDur * p[2] * 0.95, sec.bass === 'wobble', stepDur);
+          });
+        }
+        // Arp
+        if (sec.arp) {
+          const tones = [0, third, 7, 12];
+          const idx = ARP_SHAPE[st % 8];
+          const oct = (barNum % 2 === 1 && st >= 8) ? 12 : 0;
+          voice(t, mtof(root + 24 + tones[idx] + oct), stepDur * 1.6, 'square', sec.lead ? 0.06 : 0.075, 3200, 0.004);
+        }
+        // Offbeat chord stabs
+        if (sec.stab && (st === 3 || st === 6 || st === 10 || st === 14)) {
+          [0, third, 7].forEach(function (iv) { voice(t, mtof(root + 48 + iv), stepDur * 1.3, 'sawtooth', 0.045, 2600, 0.004); });
+        }
+        // Lead hook
+        if (sec.lead) {
+          melody.forEach(function (n) {
+            if (n[0] === st) voice(t, mtof(keyMidi + 60 + n[1] + (sec.lead === 2 ? 12 : 0)), stepDur * 1.8, 'sawtooth', 0.07, 4200, 0.005);
+          });
+        }
+        // Pad (held chord) on the first step of each bar
+        if (sec.pad && st === 0) {
+          [0, third, 7].forEach(function (iv) { voice(t, mtof(root + 48 + iv), stepDur * 15, 'triangle', 0.07, 1800, 0.25); });
+        }
+      }
+      function advanceBar() {
+        barNum++; barInSec++;
+        if (barInSec >= BARS_PER_SECTION) {
+          barInSec = 0; songPos++;
+          if (songPos >= SONG.length) { songPos = 0; keyLoop++; }
+          // Lion in tag? No chill breakdowns, keep the energy up.
+          if (window.JungleLionMe && SONG[songPos] === 'brk') songPos++;
+          if (songPos >= SONG.length) { songPos = 0; keyLoop++; }
+        }
+      }
+      function sequencer() {
+        if (!started || !ctx) return;
+        const bpm = window.JungleLionMe ? 140 : 128;
+        const stepDur = 60 / bpm / 4;
+        if (nextTime < ctx.currentTime - 0.25) nextTime = ctx.currentTime + 0.05;   // catch up after a stall
+        while (nextTime < ctx.currentTime + 0.18) {
+          scheduleStep(nextTime, step, stepDur);
+          nextTime += stepDur;
+          step++;
+          if (step >= 16) { step = 0; advanceBar(); }
+        }
+      }
       function startMusic() {
         if (!ensureAudio() || started || !musicOn) return;
         started = true;
-        // Gentle original ambient chord loop, with a soft filtered-noise bed.
-        const notes = [130.81, 164.81, 196.00, 246.94];
-        notes.forEach((f, i) => {
-          const o = ctx.createOscillator(), g = ctx.createGain(), filter = ctx.createBiquadFilter();
-          o.type = 'sine'; o.frequency.value = f;
-          filter.type = 'lowpass'; filter.frequency.value = 520;
-          g.gain.value = i === 0 ? 0.11 : 0.045;
-          o.connect(filter); filter.connect(g); g.connect(musicBus); o.start();
-          musicNodes.push(o);
-        });
-        const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-        const data = buffer.getChannelData(0);
-        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.12;
-        const noise = ctx.createBufferSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
-        noise.buffer = buffer; noise.loop = true; nf.type = 'lowpass'; nf.frequency.value = 700;
-        ng.gain.value = 0.12; noise.connect(nf); nf.connect(ng); ng.connect(musicBus); noise.start(); musicNodes.push(noise);
-        // A sparse, high, soft bird-like motif; fully synthesized.
-        let n = 0;
-        const chirp = () => {
-          if (!started || !musicOn || !ctx) return;
-          const t = ctx.currentTime + 0.03;
-          const f = [659.25, 783.99, 987.77, 783.99][n++ % 4];
-          tone(f, 0.24, 'sine', 0.012, musicBus, t);
-          if (n % 3 === 0) tone(f * 1.25, 0.16, 'sine', 0.008, musicBus, t + 0.16);
-          window.setTimeout(chirp, 2200 + Math.random() * 2600);
-        };
-        window.setTimeout(chirp, 1200);
+        step = 0; barNum = 0; songPos = 0; barInSec = 0; keyLoop = 0; melody = [];
+        nextTime = ctx.currentTime + 0.08;
+        musicBus.gain.cancelScheduledValues(ctx.currentTime);
+        musicBus.gain.setValueAtTime(0.55, ctx.currentTime);
+        seqTimer = window.setInterval(sequencer, 25);
+        sequencer();
       }
       function stopMusic() {
         started = false;
-        musicNodes.forEach(n => { try { n.stop(); } catch (_) {} });
-        musicNodes = [];
+        if (seqTimer) { window.clearInterval(seqTimer); seqTimer = null; }
+        if (ctx && musicBus) {   // quick fade so already-scheduled notes go quiet
+          musicBus.gain.cancelScheduledValues(ctx.currentTime);
+          musicBus.gain.setValueAtTime(musicBus.gain.value, ctx.currentTime);
+          musicBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
+        }
       }
       function playSurface(kind, strength) {
         if (!ensureAudio()) return;
