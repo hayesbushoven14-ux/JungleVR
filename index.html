@@ -69,7 +69,7 @@
     <p class="sub">Step 1 · Jungle world + tracked VR hands</p>
     <button id="enterVR" disabled>Loading…</button>
     <p id="status">Loading the jungle…</p>
-    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk</p>
+    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump</p>
   </div>
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
@@ -94,7 +94,7 @@
     <!-- Player rig: starts on the treehouse lobby deck -->
     <a-entity id="rig" position="0 6.25 -12" gorilla-move gorilla-turn monkey-arms>
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
-      <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0">
+      <a-entity id="head" camera look-controls position="0 0 0">
         <!-- Small status text (mode / lion) that you can read inside the headset -->
         <a-text id="vrHud" value="" align="center" color="#ffe14d" width="1.5" position="0 -0.36 -1"></a-text>
       </a-entity>
@@ -318,6 +318,17 @@
       const S = STAIR;
       if (Math.abs(x) > S.hw + 0.2 || z < S.z0 || z > S.z0 + S.n * S.tread) return -1;
       return Math.max(0, S.top - (Math.floor((z - S.z0) / S.tread) + 1) * (S.top / S.n));
+    }
+    // What is underfoot at (x, z)? Used for footstep sounds: wood | water | rock | grass
+    function surfaceAt(x, z, y) {
+      if (onDeckAt(x, z) && y > 5.3) return 'wood';                    // treehouse decks and bridges
+      const stair = stairHeightAt(x, z);
+      if (stair >= 0 && stair > heightAt(x, z) + 0.05 && y >= stair - 0.5) return 'wood';   // wooden staircase
+      for (const p of PONDS) {                                         // ponds (ground below the water plane)
+        if (Math.hypot(x - p.x, z - p.z) < p.r + 1.5 && heightAt(x, z) < WATER_Y) return 'water';
+      }
+      for (const c of CAVES) if (Math.hypot(x - c.x, z - c.z) < 5.6) return 'rock';   // cave floors
+      return 'grass';
     }
     // True if (x, z) is somewhere we do not want trees, rocks or bushes
     function nearFeature(x, z, pad) {
@@ -1034,7 +1045,11 @@
         pushStrength: { default: 1.25 },
         maxSpeed: { default: 10.5 },
         handReach: { default: 0.75 },
-        jumpSpeed: { default: 4.8 }
+        jumpSpeed: { default: 4.8 },
+        // Desktop walking
+        walkSpeed: { default: 3.4 },
+        sprintSpeed: { default: 5.6 },
+        walkJump: { default: 4.6 }
       },
 
       init: function () {
@@ -1054,6 +1069,29 @@
         this.raycaster.far = Math.min(this.data.handReach + 0.08, 0.62);
         this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
         this.collisionFrame = 0;
+        this.headEl = this.el.querySelector('#head');
+        // Per-hand state (VR): smoothed velocity, planted flag, cached surface contact
+        const mkHand = () => ({ vel: new T.Vector3(), planted: false, delta: null, surface: false, frame: 0 });
+        this.handState = { left: mkHand(), right: mkHand() };
+        // Walking feel: stride phase (1.0 = one footstep), head bob, ground state
+        this.phase = 0.5; this.bobW = 0; this.bobY = 0;
+        this.grounded = false; this.sprinting = false;
+        this.stepSide = 0; this.lastStepAt = 0; this.lastTapAt = 0;
+        // Desktop keyboard walking
+        this.keys = {}; this.jumpQueued = false;
+        const lobby = () => document.getElementById('lobbyPanel');
+        this.onKeyDown = (e) => {
+          const tag = e.target && e.target.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+          const l = lobby(); if (l && l.classList.contains('show')) return;
+          this.keys[e.code] = true;
+          if (e.code === 'Space') { this.jumpQueued = true; e.preventDefault(); }
+        };
+        this.onKeyUp = (e) => { this.keys[e.code] = false; };
+        this.onBlur = () => { this.keys = {}; };
+        window.addEventListener('keydown', this.onKeyDown);
+        window.addEventListener('keyup', this.onKeyUp);
+        window.addEventListener('blur', this.onBlur);
         const self = this;
         // Pulling a trigger starts the game. (The computer keys are pressed by
         // TOUCHING them with your hands - see the gt-computer component.)
@@ -1063,6 +1101,12 @@
             if (!self.started) self.startGame();
           });
         });
+      },
+
+      remove: function () {
+        window.removeEventListener('keydown', this.onKeyDown);
+        window.removeEventListener('keyup', this.onKeyUp);
+        window.removeEventListener('blur', this.onBlur);
       },
 
       floorHeightAt: function (x, z) {
@@ -1081,6 +1125,9 @@
         this.velocity.set(0, 0, 0);
         this.previousHands.left = null;
         this.previousHands.right = null;
+        this.handState.left.vel.set(0, 0, 0);
+        this.handState.right.vel.set(0, 0, 0);
+        this.handState.left.planted = this.handState.right.planted = false;
         if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
       },
 
@@ -1106,73 +1153,140 @@
         return false;
       },
 
+      /* ---- VR: read one hand. Returns the body velocity this hand wants, or null. ---- */
+      readHand: function (hand, name, dt) {
+        const T = AFRAME.THREE, rig = this.el.object3D, st = this.handState[name];
+        hand.object3D.updateWorldMatrix(true, false);
+        const worldNow = new T.Vector3();
+        hand.object3D.getWorldPosition(worldNow);
+        // Use the hand's position INSIDE the rig. That is the real physical arm movement:
+        // it is not polluted by the rig moving or turning, so pushes no longer feed back on themselves.
+        const localNow = hand.object3D.position.clone();
+        const prevLocal = this.previousHands[name];
+        this.previousHands[name] = localNow;
+        if (!prevLocal) { st.planted = false; st.delta = null; return null; }
+
+        const delta = localNow.clone().sub(prevLocal).applyQuaternion(rig.quaternion);
+        if (delta.length() > 0.30) {            // tracking reacquisition jump
+          st.planted = false; st.delta = null; st.vel.set(0, 0, 0); return null;
+        }
+        st.delta = delta;
+        // Light smoothing of hand speed = smoother, less jittery steps
+        st.vel.multiplyScalar(0.4).addScaledVector(delta, 0.6 / dt);
+
+        const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
+        const touchingGround = worldNow.y <= floorY + 0.85;
+        // Surface raycast every 3rd frame per hand, but the result is held in between (no flicker).
+        if ((++st.frame % 3) === 0) st.surface = this.handTouchesWorld(worldNow);
+        const touching = touchingGround || st.surface;
+        const justPlanted = touching && !st.planted;
+        st.planted = touching;
+
+        const speed = st.vel.length();
+        // One clear "tap" sound each time a hand lands, not a continuous scrape.
+        if (justPlanted && speed > 0.45 && window.JungleAudio) {
+          const now = performance.now();
+          if (now - this.lastTapAt > 90) {
+            this.lastTapAt = now;
+            const kind = (st.surface && !touchingGround) ? 'wood' : surfaceAt(worldNow.x, worldNow.z, worldNow.y);
+            window.JungleAudio.playSurface(kind, Math.min(0.7, 0.15 + speed * 0.16), name === 'left' ? -0.5 : 0.5);
+          }
+        }
+        if (touching && speed > 0.2) return st.vel.clone().multiplyScalar(-this.data.pushStrength);
+        return null;
+      },
+
+      /* ---- Desktop: WASD walking with snappy acceleration, sprint and jump ---- */
+      updateWalk: function (dt) {
+        const T = AFRAME.THREE, k = this.keys, d = this.data;
+        const q = this._q || (this._q = new T.Quaternion());
+        const f = this._f || (this._f = new T.Vector3());
+        const ix = ((k.KeyD || k.ArrowRight) ? 1 : 0) - ((k.KeyA || k.ArrowLeft) ? 1 : 0);
+        const iz = ((k.KeyS || k.ArrowDown) ? 1 : 0) - ((k.KeyW || k.ArrowUp) ? 1 : 0);
+        this.headEl.object3D.getWorldQuaternion(q);
+        f.set(0, 0, -1).applyQuaternion(q); f.y = 0;
+        if (f.lengthSq() < 1e-6) f.set(0, 0, -1);
+        f.normalize();
+        let wx = f.x * -iz + (-f.z) * ix, wz = f.z * -iz + f.x * ix;
+        const len = Math.hypot(wx, wz);
+        if (len > 1) { wx /= len; wz /= len; }
+        const rig = this.el.object3D.position;
+        const sprint = !!(k.ShiftLeft || k.ShiftRight);
+        const inWater = surfaceAt(rig.x, rig.z, rig.y) === 'water';
+        const top = (sprint ? d.sprintSpeed : d.walkSpeed) * (inWater ? 0.65 : 1);
+        const tx = wx * top, tz = wz * top;
+        // Fast ramp up and a very quick stop: a walk, not a slide.
+        const accel = len > 0.01 ? (this.grounded ? 32 : 7) : (this.grounded ? 48 : 0.5);
+        const dx = tx - this.velocity.x, dz = tz - this.velocity.z;
+        const dl = Math.hypot(dx, dz), stepV = accel * dt;
+        if (dl <= stepV) { this.velocity.x = tx; this.velocity.z = tz; }
+        else { this.velocity.x += dx / dl * stepV; this.velocity.z += dz / dl * stepV; }
+        if (this.jumpQueued && this.grounded) { this.velocity.y = d.walkJump; this.grounded = false; }
+        this.jumpQueued = false;
+        this.sprinting = sprint && len > 0.01;
+      },
+
       tick: function (time, deltaMs) {
-        if (!this.leftHand || !this.rightHand) return;
         const dt = Math.min(deltaMs / 1000, 0.04);
-        if (dt <= 0 || !this.started) return;
+        if (dt <= 0) return;
+        const rig = this.el.object3D;
+        const head = this.headEl && this.headEl.object3D;
+        const inVR = this.el.sceneEl.is('vr-mode');
+
+        if (inVR) {
+          if (head && this.bobY) { head.position.y -= this.bobY; this.bobY = 0; this.bobW = 0; }
+          if (!this.started || !this.leftHand || !this.rightHand) return;
+        } else if (!this.started) {
+          // Desktop preview: the first WASD / arrow key press starts the game.
+          const k = this.keys;
+          if (!(k.KeyW || k.KeyA || k.KeyS || k.KeyD || k.ArrowUp || k.ArrowDown || k.ArrowLeft || k.ArrowRight)) return;
+          this.startGame();
+        }
 
         const T = AFRAME.THREE;
-        const rig = this.el.object3D;
-        const handDeltas = {};
-        const handPlanted = {};
+        const px = rig.position.x, pz = rig.position.z;
+        const wasGrounded = this.grounded;
+        let pushing = false;
 
-        const readHand = (hand, name) => {
-          hand.object3D.updateWorldMatrix(true, false);
-          const worldNow = new T.Vector3();
-          hand.object3D.getWorldPosition(worldNow);
-          const previous = this.previousHands[name];
-          this.previousHands[name] = worldNow.clone();
-          if (!previous) return;
-
-          const delta = worldNow.clone().sub(previous);
-          // Ignore tracking reacquisition jumps.
-          if (delta.length() > 0.30) return;
-          handDeltas[name] = delta;
-
-          // Ground contact is checked directly as well as by raycasting.
-          // The larger tolerance makes floor pushes practical with Quest controllers.
-          const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
-          const touchingGround = worldNow.y <= floorY + 0.85;
-          const touchingSurface = (++this.collisionFrame % 3 === 0) ? this.handTouchesWorld(worldNow) : false;
-          const touching = touchingGround || touchingSurface;
-          handPlanted[name] = touching;
-          if (touching && delta.length() > 0.018 && window.JungleAudio) {
-            const now = performance.now();
-            if (!this.lastSurfaceSound || now - this.lastSurfaceSound > 230) {
-              this.lastSurfaceSound = now;
-              const rigPos = this.el.object3D.position;
-              const onDeck = onDeckAt(rigPos.x, rigPos.z) && rigPos.y > 5.3;
-              window.JungleAudio.playSurface(onDeck ? 'wood' : 'grass', Math.min(1, delta.length() * 5));
-            }
+        if (inVR) {
+          /* ---- Arm locomotion ----
+             A planted hand SETS the body's speed (opposite to the hand), it does not keep
+             stacking speed every frame. That is what makes each arm stroke one clean step. */
+          const target = new T.Vector3();
+          let count = 0;
+          const l = this.readHand(this.leftHand, 'left', dt);
+          const r = this.readHand(this.rightHand, 'right', dt);
+          if (l) { target.add(l); count++; }
+          if (r) { target.add(r); count++; }
+          if (count > 0) {
+            pushing = true;
+            if (count === 2) target.multiplyScalar(0.65);
+            const kk = 1 - Math.exp(-24 * dt);
+            this.velocity.x += (target.x - this.velocity.x) * kk;
+            this.velocity.z += (target.z - this.velocity.z) * kk;
+            if (target.y > this.velocity.y) this.velocity.y += (Math.min(target.y, 6.5) - this.velocity.y) * kk;
           }
 
-          // A planted hand acts like a temporary anchor: moving it pushes
-          // the player's body in the opposite direction. Ignore tiny tracking noise.
-          if (touching && delta.length() > 0.002) {
-            const push = delta.clone().multiplyScalar(-this.data.pushStrength / dt);
-            this.velocity.add(push);
+          // Two hands pushing down together gives a small jump boost.
+          this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
+          const L = this.handState.left, R = this.handState.right;
+          if (this.jumpCooldown === 0 && L.planted && R.planted && L.delta && R.delta &&
+              L.delta.y < -0.035 && R.delta.y < -0.035) {
+            this.velocity.y = Math.max(this.velocity.y, this.data.jumpSpeed);
+            this.jumpCooldown = 0.55;
           }
-        };
-
-        readHand(this.leftHand, 'left');
-        readHand(this.rightHand, 'right');
-
-        // Two hands pushing down together gives a small jump boost.
-        this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
-        const ld = handDeltas.left, rd = handDeltas.right;
-        if (this.jumpCooldown === 0 && handPlanted.left && handPlanted.right &&
-            ld && rd && ld.y < -0.035 && rd.y < -0.035) {
-          this.velocity.y = Math.max(this.velocity.y, this.data.jumpSpeed);
-          this.jumpCooldown = 0.55;
+        } else {
+          this.updateWalk(dt);
         }
 
         const speed = this.velocity.length();
         if (speed > this.data.maxSpeed) this.velocity.multiplyScalar(this.data.maxSpeed / speed);
         this.velocity.y -= 9.8 * dt;
+        const vyBefore = this.velocity.y;
         rig.position.addScaledVector(this.velocity, dt);
 
         // Keep the player capsule from passing through tree trunks. Resolve in
-        // X/Z only so arm-push movement remains smooth and responsive.
+        // X/Z only so movement remains smooth and responsive.
         const obstacles = this.worldComponent && this.worldComponent.treeObstacles || [];
         for (const tree of obstacles) {
           const dx = rig.position.x - tree.x, dz = rig.position.z - tree.z;
@@ -1197,17 +1311,69 @@
         }
 
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
-        if (rig.position.y < floorY) {
-          const gap = floorY - rig.position.y;
+        const gapUp = floorY - rig.position.y;
+        if (gapUp > 0) {
           // Walking up small steps glides smoothly; real falls and big jumps still snap.
-          if (gap > 0.45 || this.velocity.y < -2) rig.position.y = floorY;
-          else rig.position.y += Math.min(gap, 9 * dt);
+          if (gapUp > 0.45 || this.velocity.y < -2) rig.position.y = floorY;
+          else rig.position.y += Math.min(gapUp, 9 * dt);
           if (this.velocity.y < 0) this.velocity.y = 0;
+        } else if (wasGrounded && -gapUp < 0.3 && this.velocity.y <= 0.2) {
+          // Stay glued to the ground when walking down slopes and stairs (no tiny falls).
+          rig.position.y = floorY;
+          this.velocity.y = 0;
+        }
+        this.grounded = rig.position.y <= floorY + 0.06 && this.velocity.y <= 0.5;
+
+        // No sliding: on the ground, speed dies out fast unless a hand is pushing.
+        // In the air, only a tiny drag, so jumps and flings keep their momentum.
+        if (inVR) {
+          if (this.grounded) {
+            if (!pushing) {
+              const fr = Math.exp(-12 * dt);
+              this.velocity.x *= fr; this.velocity.z *= fr;
+              if (Math.hypot(this.velocity.x, this.velocity.z) < 0.05) { this.velocity.x = 0; this.velocity.z = 0; }
+            }
+          } else {
+            const fr = Math.exp(-0.35 * dt);
+            this.velocity.x *= fr; this.velocity.z *= fr;
+          }
         }
 
-        // Momentum fades gently when hands are not pushing.
-        const drag = Math.exp(-0.95 * dt);
-        this.velocity.multiplyScalar(drag);
+        /* ---- Footsteps: one step every stride, with the head dipping on each footfall ---- */
+        const moved = Math.hypot(rig.position.x - px, rig.position.z - pz);
+        const hSpeed = moved / dt;
+        const audio = window.JungleAudio;
+        if (this.grounded && hSpeed > 0.35) {
+          const stepLen = inVR ? 1.15 : (this.sprinting ? 1.25 : 0.85);
+          const before = Math.floor(this.phase);
+          this.phase += moved / stepLen;
+          if (Math.floor(this.phase) > before && audio) {
+            const now = performance.now();
+            if (now - this.lastStepAt > 140) {
+              this.lastStepAt = now;
+              this.stepSide ^= 1;
+              const strength = inVR ? 0.3 + Math.min(hSpeed, 10) * 0.06 : 0.4 + Math.min(hSpeed, 6) * 0.08;
+              audio.playSurface(surfaceAt(rig.position.x, rig.position.z, rig.position.y), strength, this.stepSide ? 0.22 : -0.22);
+            }
+          }
+        } else if (this.grounded && this.bobW < 0.02) {
+          this.phase = Math.floor(this.phase) + 0.5;     // standing still: next step starts fresh
+        }
+        // Landing thud after a real fall or jump
+        if (this.grounded && !wasGrounded && vyBefore < -2.5 && audio) {
+          audio.playSurface(surfaceAt(rig.position.x, rig.position.z, rig.position.y), Math.min(1, 0.5 + -vyBefore * 0.07), 0, true);
+        }
+
+        // Head bob (desktop only; never in VR, it would cause motion sickness)
+        if (!inVR && head) {
+          const want = (this.grounded && hSpeed > 0.35) ? 1 : 0;
+          this.bobW += (want - this.bobW) * Math.min(1, 9 * dt);
+          const amp = this.sprinting ? 0.075 : 0.055;
+          const dip = Math.abs(Math.sin(this.phase * Math.PI));     // 0 exactly when a foot lands
+          const by = this.bobW * amp * (dip - 0.55);
+          head.position.y += by - this.bobY;
+          this.bobY = by;
+        }
       }
     });
 
@@ -2723,23 +2889,64 @@
           musicBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
         }
       }
-      function playSurface(kind, strength) {
-        if (!ensureAudio()) return;
+      /* ---------- Footstep foley: every surface has its own synthesized sound ---------- */
+      function pannerOut(pan) {
+        if (ctx.createStereoPanner) {
+          const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan || 0)); p.connect(master); return p;
+        }
+        return master;
+      }
+      // Filtered noise burst with an optional filter sweep f0 -> f1
+      function nz(t, dur, ftype, f0, f1, q, vol, att, out) {
+        const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        s.buffer = getNoise(); f.type = ftype; f.Q.value = q;
+        f.frequency.setValueAtTime(f0, t);
+        if (f1 !== f0) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + att);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        s.connect(f); f.connect(g); g.connect(out);
+        s.start(t, Math.random() * 0.45); s.stop(t + dur + 0.02);
+      }
+      // Pitched thump / chirp
+      function thump(t, f0, f1, dur, vol, type, out) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = type || 'sine';
+        o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.02);
+      }
+      function playSurface(kind, strength, pan, heavy) {
+        if (!musicOn || !ensureAudio()) return;     // the SOUND button mutes footsteps too
         const t = ctx.currentTime + 0.005;
-        const amount = Math.max(0.18, Math.min(0.8, strength));
-        // Short filtered noise transient gives each material a distinct texture.
-        const len = Math.floor(ctx.sampleRate * (kind === 'wood' ? 0.13 : 0.19));
-        const b = ctx.createBuffer(1, len, ctx.sampleRate), d = b.getChannelData(0);
-        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
-        const src = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
-        src.buffer = b; filter.type = 'bandpass';
-        filter.frequency.value = kind === 'wood' ? 520 : 1450;
-        filter.Q.value = kind === 'wood' ? 1.1 : 0.55;
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime((kind === 'wood' ? 0.22 : 0.12) * amount, t + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + (kind === 'wood' ? 0.14 : 0.20));
-        src.connect(filter); filter.connect(gain); gain.connect(master); src.start(t);
-        if (kind === 'wood') tone(105 + amount * 22, 0.11, 'triangle', 0.10 * amount, master, t);
+        const amt = Math.max(0.15, Math.min(1, strength || 0.5));
+        const v = 0.86 + Math.random() * 0.28;       // every step is slightly different
+        const out = pannerOut(pan);
+        if (kind === 'wood') {                       // hollow plank knock
+          thump(t, 190 * v, 95 * v, 0.13, 0.30 * amt, 'triangle', out);
+          thump(t, 420 * v, 300 * v, 0.07, 0.10 * amt, 'sine', out);
+          nz(t, 0.03, 'bandpass', 1800 * v, 1800 * v, 1.5, 0.18 * amt, 0.002, out);
+          nz(t, 0.10, 'bandpass', 600 * v, 500 * v, 2.0, 0.10 * amt, 0.003, out);
+        } else if (kind === 'water') {               // splash + bubbles
+          nz(t, 0.28, 'bandpass', 500 * v, 1800 * v, 1.2, 0.22 * amt, 0.02, out);
+          nz(t, 0.36, 'lowpass', 900, 350, 0.7, 0.16 * amt, 0.015, out);
+          for (let i = 0; i < 3; i++) {
+            const bt = t + 0.03 + Math.random() * 0.2, f = 450 + Math.random() * 500;
+            thump(bt, f, f * (1.8 + Math.random()), 0.07, 0.07 * amt, 'sine', out);
+          }
+        } else if (kind === 'rock') {                // hard click, ring and grit
+          nz(t, 0.025, 'highpass', 3500, 3500, 1.0, 0.25 * amt, 0.001, out);
+          thump(t, 230 * v, 120 * v, 0.06, 0.20 * amt, 'sine', out);
+          nz(t, 0.09, 'bandpass', 1500 * v, 1100 * v, 3.0, 0.14 * amt, 0.002, out);
+          nz(t + 0.012, 0.05, 'highpass', 4500, 4500, 0.8, 0.06 * amt, 0.002, out);
+        } else {                                     // grass: soft swish, crinkle and a dull thud
+          nz(t, 0.17, 'bandpass', 2600 * v, 1700 * v, 0.7, 0.20 * amt, 0.012, out);
+          nz(t + 0.005, 0.07, 'highpass', 5500, 5500, 0.5, 0.07 * amt, 0.004, out);
+          nz(t, 0.10, 'lowpass', 500, 300, 0.7, 0.18 * amt, 0.006, out);
+        }
+        if (heavy) thump(t, 95, 45, 0.2, 0.35 * amt, 'sine', out);   // landing thud
       }
       function updateButton() { toggle.textContent = musicOn ? '♫ SOUND ON' : '♫ SOUND OFF'; }
       toggle.addEventListener('click', () => {
