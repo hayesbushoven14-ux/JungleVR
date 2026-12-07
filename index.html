@@ -74,6 +74,7 @@
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
   <button id="soundToggle" style="position:fixed;z-index:12;right:14px;top:62px;padding:10px 14px;border:2px solid #b8d8ff;border-radius:12px;background:#183b55;color:#eef8ff;font-weight:700;display:none">♫ SOUND ON</button>
+  <div id="tagHud" style="position:fixed;z-index:13;left:14px;top:62px;padding:10px 14px;border:2px solid #ffd36b;border-radius:12px;background:#4b2817;color:#fff2c8;font-weight:800;display:none;pointer-events:none">🐒 TAG MODE · WAITING</div>
   <button id="micToggle" style="position:fixed;z-index:12;left:14px;top:14px;padding:11px 15px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">🎙 MIC OFF</button>
 
   <a-scene
@@ -457,7 +458,7 @@
        Lights up yellow while you hold GRIP or TRIGGER.
     ------------------------------------------------------------------ */
     AFRAME.registerComponent('gorilla-hand', {
-      schema: { color: { type: 'color', default: '#956044' } },
+      schema: { color: { type: 'color', default: '#956044' }, lion: { type: 'boolean', default: false } },
       init: function () {
         const T = AFRAME.THREE;
         const self = this;
@@ -1372,6 +1373,14 @@
         this.eyeWhite = new T.MeshLambertMaterial({ color: '#fff4df' });
         this.pupilMat = new T.MeshBasicMaterial({ color: '#17110e' });
         this.mouthMat = new T.MeshLambertMaterial({ color: '#25130f' });
+        // A distinct golden lion mane, muzzle and brow for the current tagger.
+        this.lionGroup = new T.Group(); root.add(this.lionGroup);
+        this.lionMane = new T.Mesh(new T.SphereGeometry(.405, 16, 12), new T.MeshLambertMaterial({color:'#c87524', flatShading:true}));
+        this.lionMane.position.set(0,1.79,.015); this.lionMane.scale.set(1.12,1.08,.82); this.lionGroup.add(this.lionMane);
+        for(let i=0;i<12;i++) { const a=i*Math.PI*2/12; const tuft=new T.Mesh(new T.ConeGeometry(.105,.22,7),this.lionMane.material); tuft.position.set(Math.cos(a)*.34,1.79+Math.sin(a)*.32,.015); tuft.rotation.z=-a; this.lionGroup.add(tuft); }
+        this.lionNose = new T.Mesh(new T.SphereGeometry(.055,10,8),new T.MeshLambertMaterial({color:'#3a2119'}));
+        this.lionNose.position.set(0,1.705,-.39); this.lionGroup.add(this.lionNose);
+        this.lionGroup.visible = false;
         const add = (geo, mat, pos, scale, parent=root) => {
           const m = new T.Mesh(geo, mat); m.position.set(...pos); if(scale)m.scale.set(...scale); parent.add(m); return m;
         };
@@ -1419,7 +1428,7 @@
         this.mouth.scale.y=.12+level*.9;
         this.head.rotation.y=Math.sin(this.clock*.75)*.045;
       },
-      update: function(old){ if(this.fur)this.fur.color.set(this.data.color); }
+      update: function(old){ if(this.fur)this.fur.color.set(this.data.lion ? '#c98a45' : this.data.color); if(this.lionGroup)this.lionGroup.visible=!!this.data.lion; }
     });
 
     /* ------------------------------------------------------------------
@@ -1433,6 +1442,8 @@
       let localStream = null, micEnabled = false;
       const voiceCalls = new Map();
       const remotes = new Map();
+      let lionId = '', tagTick = null;
+      const positions = new Map();
       const scene = document.querySelector('a-scene');
       const rig = document.querySelector('#rig');
       const state = { room: '', connected: false, hosting: false, players: 0, status: '', mic: false };
@@ -1482,6 +1493,48 @@
           else entity.setAttribute('remote-monkey', 'color: ' + hex);
         }
         if (name && entity._name !== name) { entity._name = name; drawTag(entity, name); }
+      }
+      function updateTagHud() {
+        const hud=document.getElementById('tagHud'); if(!hud)return;
+        hud.style.display=state.connected?'block':'none';
+        const me=peer&&peer.id;
+        hud.textContent=lionId?(lionId===me?'🦁 YOU ARE THE LION! TAG SOMEONE':'🐒 TAG MODE · LION IS HUNTING'):'🐒 TAG MODE · WAITING FOR PLAYERS';
+        hud.style.background=lionId===me?'#8b3d12':'#4b2817';
+      }
+      function broadcastTag() {
+        const packet={type:'tag-state',lion:lionId};
+        connections.slice().forEach(c=>{if(c.open)try{c.send(packet)}catch(e){}});
+        remotes.forEach((e,id)=>{const av=e.components&&e.components['remote-monkey']; if(av)e.setAttribute('remote-monkey','lion: '+(id===lionId));});
+        const rigEl=document.getElementById('rig'); if(rigEl){rigEl.classList.toggle('is-lion',!!lionId&&peer&&lionId===peer.id);}
+        updateTagHud();
+      }
+      function chooseLion() {
+        if(!state.hosting||!peer||!peer.id)return;
+        const players=[peer.id,...connections.filter(c=>c.open).map(c=>c.peer)];
+        lionId=players[Math.floor(Math.random()*players.length)]||'';
+        broadcastTag(); status('TAG MODE: '+players.length+' PLAYER'+(players.length===1?'':'S')+' · A RANDOM LION HAS BEEN CHOSEN');
+      }
+      function hostHandleHit(conn,targetId) {
+        if(!state.hosting||!lionId||conn.peer!==lionId||!peer)return;
+        const source=positions.get(conn.peer); let target;
+        if(targetId===peer.id){const p=rig.object3D.position;target=[p.x,p.y,p.z];}
+        else target=positions.get(targetId);
+        if(!source||!target)return;
+        const dx=source[0]-target[0],dy=source[1]-target[1],dz=source[2]-target[2];
+        if(dx*dx+dy*dy+dz*dz>1.55*1.55)return;
+        lionId=targetId; broadcastTag(); status('TAG! THE LION HAS CHANGED!');
+      }
+      function startTagChecks() {
+        if(tagTick)clearInterval(tagTick);
+        tagTick=setInterval(()=>{
+          if(!state.connected||!lionId||!peer)return;
+          const me=peer.id, p=rig.object3D.position;
+          if(lionId===me){
+            remotes.forEach((entity,id)=>{const q=entity.object3D.position;const dx=p.x-q.x,dy=p.y-q.y,dz=p.z-q.z;if(dx*dx+dy*dy+dz*dz<1.45*1.45){if(state.hosting){lionId=id;broadcastTag();status('TAG! THE LION HAS CHANGED!');}else{connections.forEach(c=>{if(c.open)try{c.send({type:'tag-hit',target:id})}catch(e){}});}}});
+          } else {
+            const lion=remotes.get(lionId); if(lion){const q=lion.object3D.position;const dx=p.x-q.x,dy=p.y-q.y,dz=p.z-q.z;if(dx*dx+dy*dy+dz*dz<1.45*1.45){connections.forEach(c=>{if(c.open)try{c.send({type:'tag-hit',target:me})}catch(e){}});}}
+          }
+        },180);
       }
       function updateMicButton() {
         const b = document.getElementById('micToggle');
@@ -1541,17 +1594,24 @@
           if (!state.hosting) { state.connected = true; state.room = room; }
           status('CONNECTED TO ROOM ' + room);
           if (micEnabled) startVoiceCall(conn.peer);
+          startTagChecks();
+          if(state.hosting) chooseLion(); else if(lionId) { try{conn.send({type:'tag-state',lion:lionId});}catch(e){} }
+          updateTagHud();
         });
         conn.on('data', data => {
+          if(data&&data.type==='tag-state'&&!state.hosting){lionId=String(data.lion||'');broadcastTag();return;}
+          if(data&&data.type==='tag-hit'){hostHandleHit(conn,String(data.target||''));return;}
           // Never trust data from other players: check everything.
           if (!data || data.type !== 'pos' || !Array.isArray(data.p) || data.p.length !== 3) return;
           if (!data.p.every(Number.isFinite)) return;
+          positions.set(conn.peer,data.p.slice());
           const avatar = makeRemote(conn.peer);
           avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
           avatar.object3D.rotation.y = Number(data.r) || 0;
           const name = String(data.n || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
           const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
           paint(avatar, name || 'PLAYER', hex);
+          avatar.setAttribute('remote-monkey','lion: '+(conn.peer===lionId));
         });
         conn.on('close', () => removeConnection(conn));
         conn.on('error', () => removeConnection(conn));
@@ -1562,6 +1622,7 @@
           if (!rig || !connections.length) return;
           const p = rig.object3D.position, r = rig.object3D.rotation.y, P = window.JungleProfile;
           const packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex };
+          if(state.hosting&&peer)positions.set(peer.id,packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
         }, 100);
       }
@@ -1580,7 +1641,8 @@
           state.connected = true; state.room = room;
           const input = document.getElementById('roomCode'); if (input) input.value = room;
           status('ROOM ' + room + ' READY - SHARE THE CODE');
-          beginSync();
+          positions.set(me.id,[rig.object3D.position.x,rig.object3D.position.y,rig.object3D.position.z]);
+          beginSync(); startTagChecks();
         });
         me.on('connection', attach);
         me.on('call', handleIncomingCall);
@@ -1616,6 +1678,7 @@
       function leave() { cleanup(); status('YOU LEFT THE ROOM'); }
       function cleanup() {
         if (syncTimer) clearInterval(syncTimer); syncTimer = null;
+        if (tagTick) clearInterval(tagTick); tagTick=null; lionId=''; positions.clear(); updateTagHud();
         if (joinTimer) clearTimeout(joinTimer); joinTimer = null;
         const old = peer; peer = null;                       // so late events from the old peer are ignored
         connections.forEach(c => { try { c.close(); } catch (e) {} }); connections = [];
