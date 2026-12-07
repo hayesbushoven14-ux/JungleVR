@@ -74,7 +74,8 @@
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
   <button id="soundToggle" style="position:fixed;z-index:12;right:14px;top:62px;padding:10px 14px;border:2px solid #b8d8ff;border-radius:12px;background:#183b55;color:#eef8ff;font-weight:700;display:none">♫ SOUND ON</button>
-  <div id="tagHud" style="position:fixed;z-index:13;left:14px;top:62px;padding:10px 14px;border:2px solid #ffd36b;border-radius:12px;background:#4b2817;color:#fff2c8;font-weight:800;display:none;pointer-events:none">🐒 TAG MODE · WAITING</div>
+  <div id="tagHud" style="position:fixed;z-index:13;left:14px;top:62px;padding:10px 14px;border:2px solid #ffd36b;border-radius:12px;background:#4b2817;color:#fff2c8;font-weight:800;display:none;pointer-events:none"></div>
+  <div id="coinHud" style="position:fixed;z-index:13;left:14px;top:110px;padding:10px 14px;border:2px solid #ffe14d;border-radius:12px;background:#3d3208;color:#fff2a8;font-weight:800;display:none;pointer-events:none"></div>
   <button id="micToggle" style="position:fixed;z-index:12;left:14px;top:14px;padding:11px 15px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">🎙 MIC OFF</button>
 
   <a-scene
@@ -93,16 +94,19 @@
     <!-- Player rig: starts on the treehouse lobby deck -->
     <a-entity id="rig" position="0 6.25 -12" gorilla-move gorilla-turn monkey-arms>
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
-      <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0"></a-entity>
+      <a-entity id="head" camera look-controls wasd-controls="acceleration: 30" position="0 0 0">
+        <!-- Small status text (mode / lion) that you can read inside the headset -->
+        <a-text id="vrHud" value="" align="center" color="#ffe14d" width="1.5" position="0 -0.36 -1"></a-text>
+      </a-entity>
       <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #956044"></a-entity>
       <a-entity id="rightHand" oculus-touch-controls="hand: right; model: false" gorilla-hand="color: #956044"></a-entity>
-
-      <!-- First-person mode: no visible torso, head, or feet. The tracked hands
-           and animated arms emerge from just below the player's view. -->
     </a-entity>
 
     <!-- The treehouse computer: touch the keys with your hands (built by the gt-computer component) -->
     <a-entity id="computer" gt-computer position="0 6.25 -15.4"></a-entity>
+
+    <!-- The shop room (west side of the treehouse) -->
+    <a-entity id="shop" gt-shop position="-14 6.25 -12"></a-entity>
 
     <!-- Welcome prompt: pull either trigger to begin -->
     <a-entity id="welcomePrompt" position="0 2.2 4.5">
@@ -114,14 +118,70 @@
 
   <script>
     /* ------------------------------------------------------------------
-       JungleProfile: your name, fur color and turning style.
-       Saved in this browser (localStorage) and shared with the computer,
-       your hands/arms and the network code.
+       Cosmetics catalog: hats and scarves you can buy in the shop room.
+       makeCosmetic(id) builds the 3D model (used by the shop and avatars).
+    ------------------------------------------------------------------ */
+    window.COSMETICS = [
+      { id: 'cap',       name: 'RED CAP',     slot: 'hat',   price: 100 },
+      { id: 'tophat',    name: 'TOP HAT',     slot: 'hat',   price: 200 },
+      { id: 'wizard',    name: 'WIZARD HAT',  slot: 'hat',   price: 300 },
+      { id: 'crown',     name: 'GOLD CROWN',  slot: 'hat',   price: 500 },
+      { id: 'scarfred',  name: 'RED SCARF',   slot: 'scarf', price: 100 },
+      { id: 'scarfblue', name: 'BLUE SCARF',  slot: 'scarf', price: 100 },
+      { id: 'bowtie',    name: 'BOW TIE',     slot: 'scarf', price: 200 },
+      { id: 'scarfgold', name: 'GOLD SCARF',  slot: 'scarf', price: 400 }
+    ];
+    window.cosmeticName = function (id) {
+      const c = window.COSMETICS.find(function (x) { return x.id === id; });
+      return c ? c.name : 'NONE';
+    };
+    window.makeCosmetic = function (id) {
+      const T = AFRAME.THREE, g = new T.Group();
+      const M = function (c, e) { return new T.MeshLambertMaterial({ color: c, flatShading: true, side: T.DoubleSide, emissive: e || 0x000000 }); };
+      const add = function (geo, mat, x, y, z) { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
+      if (id === 'cap') {
+        add(new T.SphereGeometry(0.3, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), M(0xd63b3b), 0, 0, 0).scale.set(1, 0.8, 1);
+        add(new T.BoxGeometry(0.34, 0.025, 0.24), M(0x9e2626), 0, 0.012, -0.36);
+      } else if (id === 'tophat') {
+        add(new T.CylinderGeometry(0.19, 0.19, 0.34, 12), M(0x1b1b1f), 0, 0.17, 0);
+        add(new T.CylinderGeometry(0.32, 0.32, 0.03, 14), M(0x1b1b1f), 0, 0.015, 0);
+        add(new T.CylinderGeometry(0.196, 0.196, 0.06, 12), M(0xc23030), 0, 0.07, 0);
+      } else if (id === 'wizard') {
+        add(new T.ConeGeometry(0.27, 0.65, 12), M(0x5b3fa8), 0, 0.325, 0);
+        add(new T.CylinderGeometry(0.42, 0.42, 0.025, 14), M(0x5b3fa8), 0, 0.012, 0);
+        add(new T.SphereGeometry(0.04, 8, 6), M(0xffc933, 0x553a00), 0, 0.66, 0);
+      } else if (id === 'crown') {
+        const gold = M(0xffc933, 0x553a00);
+        add(new T.CylinderGeometry(0.27, 0.22, 0.16, 10, 1, true), gold, 0, 0.08, 0);
+        for (let i = 0; i < 6; i++) {
+          const a = i / 6 * Math.PI * 2;
+          add(new T.ConeGeometry(0.05, 0.14, 6), gold, Math.cos(a) * 0.25, 0.23, Math.sin(a) * 0.25);
+        }
+      } else if (id === 'scarfred' || id === 'scarfblue' || id === 'scarfgold') {
+        const m = id === 'scarfred' ? M(0xd63b3b) : (id === 'scarfblue' ? M(0x3b7bd6) : M(0xffc933, 0x3a2a00));
+        add(new T.TorusGeometry(0.23, 0.075, 8, 16), m, 0, 0, 0).rotation.x = Math.PI / 2;
+        add(new T.BoxGeometry(0.11, 0.4, 0.05), m, 0.13, -0.2, -0.27).rotation.z = 0.12;
+      } else if (id === 'bowtie') {
+        const m = M(0xb02a2a);
+        add(new T.ConeGeometry(0.09, 0.2, 8), m, -0.11, 0, -0.26).rotation.z = -Math.PI / 2;
+        add(new T.ConeGeometry(0.09, 0.2, 8), m, 0.11, 0, -0.26).rotation.z = Math.PI / 2;
+        add(new T.SphereGeometry(0.05, 8, 6), M(0x7a1a1a), 0, 0, -0.26);
+      } else return null;
+      return g;
+    };
+
+    /* ------------------------------------------------------------------
+       JungleProfile: name, fur color, turning style, COINS and cosmetics.
+       Saved in this browser (localStorage). You get 100 coins every 12 hours.
     ------------------------------------------------------------------ */
     window.JungleProfile = (function () {
-      const KEY = 'jvr-profile-v1';
+      const KEY = 'jvr-profile-v1', HALF_DAY = 12 * 60 * 60 * 1000, BONUS = 100;
       const P = { name: 'MONKEY' + (100 + Math.floor(Math.random() * 900)), r: 5, g: 3, b: 2,
-                  turn: 'SNAP', turnSpeed: 5, hex: '#8e5539' };
+                  turn: 'SNAP', turnSpeed: 5, hex: '#8e5539',
+                  coins: 0, lastBonus: 0, owned: [], equipped: { hat: '', scarf: '' } };
+      const find = function (id, slot) {
+        return window.COSMETICS.find(function (c) { return c.id === id && (!slot || c.slot === slot); });
+      };
       function hex() {
         return '#' + [P.r, P.g, P.b].map(function (v) {
           return Math.round(v / 9 * 255).toString(16).padStart(2, '0');
@@ -139,20 +199,70 @@
         if (patch.turnSpeed !== undefined) {
           const v = Math.round(Number(patch.turnSpeed)); if (v >= 1 && v <= 9) P.turnSpeed = v;
         }
+        if (patch.coins !== undefined) { const v = Math.floor(Number(patch.coins)); if (v >= 0 && v < 1e9) P.coins = v; }
+        if (patch.lastBonus !== undefined) { const v = Number(patch.lastBonus); if (isFinite(v) && v >= 0) P.lastBonus = v; }
+        if (Array.isArray(patch.owned)) {
+          P.owned = patch.owned.filter(function (id, i, a) { return find(id) && a.indexOf(id) === i; });
+        }
+        if (patch.equipped && typeof patch.equipped === 'object') {
+          ['hat', 'scarf'].forEach(function (s) {
+            const id = patch.equipped[s];
+            if (id === '' || (find(id, s) && P.owned.indexOf(id) >= 0)) P.equipped[s] = id;
+          });
+        }
         P.hex = hex();
       }
+      function save() {
+        try {
+          localStorage.setItem(KEY, JSON.stringify({ name: P.name, r: P.r, g: P.g, b: P.b, turn: P.turn,
+            turnSpeed: P.turnSpeed, coins: P.coins, lastBonus: P.lastBonus, owned: P.owned, equipped: P.equipped }));
+        } catch (e) { /* ignore */ }
+      }
+      function changed() { window.dispatchEvent(new CustomEvent('jvr-profile')); }
       try {
         const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
         if (saved && typeof saved === 'object') clean(saved);
       } catch (e) { /* storage can be blocked - that is fine */ }
       P.hex = hex();
-      P.set = function (patch) {
-        clean(patch);
-        try {
-          localStorage.setItem(KEY, JSON.stringify({ name: P.name, r: P.r, g: P.g, b: P.b, turn: P.turn, turnSpeed: P.turnSpeed }));
-        } catch (e) { /* ignore */ }
-        window.dispatchEvent(new CustomEvent('jvr-profile'));
+      P.set = function (patch) { clean(patch); save(); changed(); };
+
+      // 100 coins every 12 hours (first visit = 100 welcome coins). Missed periods add up.
+      P.collectBonus = function () {
+        const now = Date.now();
+        let amt = 0;
+        if (!P.lastBonus) { P.lastBonus = now; amt = BONUS; }
+        else if (P.lastBonus > now) { P.lastBonus = now; save(); return 0; }   // clock moved back: just reset the timer
+        else {
+          const n = Math.floor((now - P.lastBonus) / HALF_DAY);
+          if (n < 1) return 0;
+          P.lastBonus += n * HALF_DAY; amt = n * BONUS;
+        }
+        P.coins += amt; save();
+        window.dispatchEvent(new CustomEvent('jvr-coins', { detail: amt })); changed();
+        return amt;
       };
+      P.msLeft = function () { return Math.max(0, P.lastBonus + HALF_DAY - Date.now()); };
+      P.fmtLeft = function () {
+        const s = Math.ceil(P.msLeft() / 1000);
+        return Math.floor(s / 3600) + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+      };
+      P.buy = function (id) {
+        const c = find(id);
+        if (!c) return 'none';
+        if (P.owned.indexOf(id) >= 0) return 'owned';
+        if (P.coins < c.price) return 'poor';
+        P.coins -= c.price; P.owned.push(id); P.equipped[c.slot] = id; save(); changed();
+        return 'bought';
+      };
+      P.toggleEquip = function (id) {
+        const c = find(id);
+        if (!c || P.owned.indexOf(id) < 0) return false;
+        P.equipped[c.slot] = P.equipped[c.slot] === id ? '' : id; save(); changed();
+        return true;
+      };
+      P.unequip = function (slot) { if (P.equipped[slot] !== undefined) { P.equipped[slot] = ''; save(); changed(); } };
+      P.collectBonus();
+      setInterval(P.collectBonus, 15000);
       return P;
     })();
 
@@ -171,6 +281,13 @@
       x = Math.min(1, Math.max(0, (x - a) / (b - a)));
       return x * x * (3 - 2 * x);
     }
+    // True if (x, z) is on the treehouse: main deck, shop deck, hangout deck or either bridge
+    function onDeckAt(x, z) {
+      if (Math.hypot(x, z + 12) <= 5.65) return true;
+      if (Math.hypot(x + 14, z + 12) <= 4.4) return true;
+      if (Math.hypot(x - 14, z + 12) <= 4.4) return true;
+      return Math.abs(x) >= 5.7 && Math.abs(x) <= 9.7 && z >= -13.5 && z <= -10.5;
+    }
     // Ground height: flat in the middle (lobby area), rolling hills toward the edges
     function heightAt(x, z) {
       const d = Math.hypot(x, z);
@@ -180,9 +297,8 @@
     }
 
     /* ------------------------------------------------------------------
-       jungle-world: builds sky, ground, trees, rocks, bushes, flowers,
-       clouds, lobby treehouse and floating pollen.
-       Uses InstancedMesh so thousands of objects = only a few draw calls.
+       jungle-world: sky, ground, trees, rocks, bushes, flowers, clouds,
+       the treehouse (walls, shop room, hangout room, bridges) and pollen.
     ------------------------------------------------------------------ */
     AFRAME.registerComponent('jungle-world', {
       init: function () {
@@ -294,13 +410,14 @@
           addTree(Math.cos(ang) * r, Math.sin(ang) * r, 26 + rng() * 6, 2.2, true);
         }
 
-        // Regular trees
+        // Regular trees (kept away from the shop and hangout rooms)
         let count = 0;
         for (let tries = 0; tries < 700 && count < 72; tries++) {
           const ang = rng() * Math.PI * 2;
           const r = 16 + rng() * 56;
           const x = Math.cos(ang) * r, z = Math.sin(ang) * r;
           let ok = true;
+          if (Math.hypot(x + 14, z + 12) < 8 || Math.hypot(x - 14, z + 12) < 8) ok = false;
           for (const p of placed) {
             if (Math.hypot(x - p.x, z - p.z) < p.r + 2.5) { ok = false; break; }
           }
@@ -354,14 +471,10 @@
         const wood = new T.MeshLambertMaterial({ color: 0xb5793d, flatShading: true });
         const darkWood = new T.MeshLambertMaterial({ color: 0x684326, flatShading: true });
         const roofMat = new T.MeshLambertMaterial({ color: 0xd9533b, flatShading: true });
-        const metal = new T.MeshLambertMaterial({ color: 0x384c46, flatShading: true });
-        const screenMat = new T.MeshBasicMaterial({ color: 0x79f5a2 });
         const PY = 6;
         const platform = new T.Mesh(new T.CylinderGeometry(6, 6, 0.5, 10), wood);
         platform.position.set(LOBBY.x, PY, LOBBY.z);
         root.add(platform);
-
-        // Open central treehouse lobby with a clear central floor.
 
         // Plank details across the floor.
         for (let i = -4; i <= 4; i++) {
@@ -370,14 +483,13 @@
           root.add(plank);
         }
 
-        // Railings with open entrance at the front.
+        // Railing posts with an open entrance at the front (visual only).
         for (let i = 0; i < 10; i++) {
           const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
           if (Math.abs(Math.cos(a)) < 0.42 && Math.sin(a) > 0.5) continue;
           const post = new T.Mesh(new T.BoxGeometry(0.22, 1.3, 0.22), darkWood);
           post.position.set(LOBBY.x + Math.cos(a) * 5.7, PY + 0.9, LOBBY.z + Math.sin(a) * 5.7);
           root.add(post);
-          /* railing posts are visual only; do not snag locomotion hands */
         }
         const rail = new T.Mesh(new T.CylinderGeometry(0.13, 0.13, 10.8, 6), wood);
         rail.rotation.z = Math.PI / 2;
@@ -395,14 +507,96 @@
         roof.position.set(LOBBY.x, PY + 4.95, LOBBY.z);
         root.add(roof);
 
-        // (The lobby computer is now its own component: gt-computer, further down.)
-
         // Decorative steps/ramp up to the treehouse platform.
         for (let i = 0; i < 6; i++) {
           const step = new T.Mesh(new T.BoxGeometry(2.4, 0.28, 1.05), wood);
           step.position.set(0, 0.45 + i * 0.92, -5.0 - i * 1.05);
           root.add(step);
         }
+
+        /* ---------- Walls, side rooms (shop + hangout) and bridges ---------- */
+        const wallMat = new T.MeshLambertMaterial({ color: 0xc9a06a, flatShading: true });
+        const shopRoof = new T.MeshLambertMaterial({ color: 0x4d5fc7, flatShading: true });
+        // One wall piece: solid bottom, a window gap, solid top and two corner posts.
+        function wallSeg(cx, cz, ang, len) {
+          const g = new T.Group();
+          g.position.set(cx, PY + 0.25, cz); g.rotation.y = ang;
+          const part = (w, h, d, m, x, y) => {
+            const b = new T.Mesh(new T.BoxGeometry(w, h, d), m); b.position.set(x, y, 0); g.add(b);
+          };
+          part(len, 1.1, 0.22, wallMat, 0, 0.55);
+          part(len, 0.9, 0.22, wallMat, 0, 2.75);
+          part(len + 0.04, 0.07, 0.32, darkWood, 0, 1.13);
+          part(0.2, 3.2, 0.3, darkWood, -len / 2, 1.6);
+          part(0.2, 3.2, 0.3, darkWood, len / 2, 1.6);
+          root.add(g);
+        }
+        // A ring of wall pieces; skipIdx = pieces left out to make doorways.
+        function wallRing(cx, cz, R, n, skipIdx) {
+          const len = 2 * R * Math.sin(Math.PI / n) + 0.02;
+          for (let i = 0; i < n; i++) {
+            if (skipIdx.indexOf(i) >= 0) continue;
+            const a = i / n * Math.PI * 2;
+            wallSeg(cx + Math.cos(a) * R, cz + Math.sin(a) * R, -a - Math.PI / 2, len);
+          }
+        }
+        wallRing(LOBBY.x, LOBBY.z, 5.8, 16, [0, 4, 8]);   // doorways: east (hangout), front (stairs), west (shop)
+
+        [-1, 1].forEach((s) => {                          // s = -1 shop side, +1 hangout side
+          const cx = s * 14;
+          const deck = new T.Mesh(new T.CylinderGeometry(4.6, 4.6, 0.5, 12), wood);
+          deck.position.set(cx, PY, LOBBY.z); root.add(deck);
+          const rf = new T.Mesh(new T.ConeGeometry(5.0, 2.0, 12), s < 0 ? shopRoof : roofMat);
+          rf.position.set(cx, PY + 4.45, LOBBY.z); root.add(rf);
+          for (let k = 0; k < 3; k++) {                   // support legs down to the ground
+            const a = k * 2.094 + 0.5;
+            const leg = new T.Mesh(new T.CylinderGeometry(0.35, 0.45, 6, 6), darkWood);
+            leg.position.set(cx + Math.cos(a) * 3.4, PY - 3, LOBBY.z + Math.sin(a) * 3.4);
+            root.add(leg);
+          }
+          wallRing(cx, LOBBY.z, 4.3, 14, [s < 0 ? 0 : 7]);   // door faces the main lobby
+          // bridge between the main deck and this room
+          const br = new T.Mesh(new T.BoxGeometry(4.0, 0.5, 3), wood);
+          br.position.set(s * 7.7, PY, LOBBY.z); root.add(br);
+          [-1.4, 1.4].forEach((dz) => {
+            const r = new T.Mesh(new T.BoxGeometry(4.0, 0.12, 0.12), darkWood);
+            r.position.set(s * 7.7, PY + 1.1, LOBBY.z + dz); root.add(r);
+            [-1.9, 1.9].forEach((dx) => {
+              const p = new T.Mesh(new T.BoxGeometry(0.14, 1.1, 0.14), darkWood);
+              p.position.set(s * 7.7 + dx, PY + 0.8, LOBBY.z + dz); root.add(p);
+            });
+          });
+        });
+
+        function makeSign(text, w, h, bg, fg) {
+          const c = document.createElement('canvas'); c.width = 512; c.height = Math.round(512 * h / w);
+          const g = c.getContext('2d');
+          g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
+          g.strokeStyle = fg; g.lineWidth = 8; g.strokeRect(6, 6, c.width - 12, c.height - 12);
+          g.fillStyle = fg; g.font = 'bold ' + Math.round(c.height * 0.5) + 'px Arial';
+          g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, c.width / 2, c.height / 2 + 3);
+          const tex = new T.CanvasTexture(c);
+          if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
+          return new T.Mesh(new T.PlaneGeometry(w, h),
+            new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide, toneMapped: false }));
+        }
+        const shopSign = makeSign('SHOP', 2.0, 0.6, '#2c3a8a', '#ffffff');
+        shopSign.position.set(-5.9, PY + 3.1, LOBBY.z); shopSign.rotation.y = Math.PI / 2; root.add(shopSign);
+        const hangSign = makeSign('HANGOUT', 2.0, 0.6, '#7a2e1c', '#ffffff');
+        hangSign.position.set(5.9, PY + 3.1, LOBBY.z); hangSign.rotation.y = -Math.PI / 2; root.add(hangSign);
+        const hangInside = makeSign('HANGOUT LOUNGE', 3.0, 0.6, '#7a2e1c', '#ffffff');
+        hangInside.position.set(18.05, PY + 2.95, LOBBY.z); hangInside.rotation.y = -Math.PI / 2; root.add(hangInside);
+
+        // Hangout lounge furniture: three benches and a round table.
+        for (let k = 0; k < 3; k++) {
+          const a = (200 + k * 70) * Math.PI / 180;
+          const bench = new T.Mesh(new T.BoxGeometry(2.0, 0.45, 0.6), wood);
+          bench.position.set(14 + Math.cos(a) * 3.1, PY + 0.47, LOBBY.z + Math.sin(a) * 3.1);
+          bench.rotation.y = -a - Math.PI / 2; root.add(bench);
+        }
+        const table = new T.Mesh(new T.CylinderGeometry(0.7, 0.7, 0.55, 10), darkWood);
+        table.position.set(14, PY + 0.52, LOBBY.z); root.add(table);
+
         /* ---------- Clouds ---------- */
         const clouds = [];
         for (let i = 0; i < 14; i++) {
@@ -454,8 +648,8 @@
     });
 
     /* ------------------------------------------------------------------
-       gorilla-hand: a chunky orb hand + arm stub on each Quest controller.
-       Lights up yellow while you hold GRIP or TRIGGER.
+       gorilla-hand: a chunky hand on each Quest controller.
+       Curls while you hold GRIP or TRIGGER. Turns golden when you are the lion.
     ------------------------------------------------------------------ */
     AFRAME.registerComponent('gorilla-hand', {
       schema: { color: { type: 'color', default: '#956044' }, lion: { type: 'boolean', default: false } },
@@ -513,7 +707,7 @@
           self.skin.color.set(self.triggerPressed ? '#68452c' : '#38251e');
         };
         this.applyProfile = function () {
-          self.base.set(window.JungleProfile.hex);
+          self.base.set(window.JungleLionMe ? '#d99a2b' : window.JungleProfile.hex);
           self.updateHand();
         };
         window.addEventListener('jvr-profile', this.applyProfile);
@@ -576,7 +770,7 @@
         makeArm(-1);
         makeArm(1);
 
-        this.applyProfile = () => { this.fur.color.set(window.JungleProfile.hex); };
+        this.applyProfile = () => { this.fur.color.set(window.JungleLionMe ? '#d99a2b' : window.JungleProfile.hex); };
         window.addEventListener('jvr-profile', this.applyProfile);
         this.applyProfile();
       },
@@ -630,8 +824,8 @@
     });
 
     /* ------------------------------------------------------------------
-       gorilla-move: Gorilla Tag-style arm locomotion prototype.
-       A hand that is close to a world surface can push the player in the
+       gorilla-move: Gorilla Tag-style arm locomotion.
+       A hand that is close to a surface can push the player in the
        opposite direction of the hand movement. No thumbstick locomotion.
     ------------------------------------------------------------------ */
 
@@ -672,9 +866,8 @@
       },
 
       floorHeightAt: function (x, z) {
-        // Treehouse deck top is y=6.25; elsewhere use natural jungle terrain.
-        const onDeck = Math.hypot(x, z + 12) <= 5.65;
-        return onDeck ? 6.25 : heightAt(x, z);
+        // Treehouse decks and bridges top out at y=6.25; elsewhere use natural jungle terrain.
+        return onDeckAt(x, z) ? 6.25 : heightAt(x, z);
       },
 
       startGame: function (forceRestart) {
@@ -693,8 +886,8 @@
 
       handTouchesWorld: function (handWorld) {
         const T = AFRAME.THREE;
-        // Cast short rays in six directions around the controller. Ignore
-        // the player's own rig so the hand cannot collide with itself.
+        // Cast short rays around the controller. Ignore the player's own rig
+        // so the hand cannot collide with itself.
         for (let i = 0; i < this.rayDirections.length; i++) {
           this.raycaster.set(handWorld, this.rayDirections[i]);
           const colliders = this.worldComponent ? this.worldComponent.collisionMeshes : [];
@@ -748,7 +941,7 @@
             if (!this.lastSurfaceSound || now - this.lastSurfaceSound > 230) {
               this.lastSurfaceSound = now;
               const rigPos = this.el.object3D.position;
-              const onDeck = Math.hypot(rigPos.x, rigPos.z + 12) < 6.2 && rigPos.y > 5.3;
+              const onDeck = onDeckAt(rigPos.x, rigPos.z) && rigPos.y > 5.3;
               window.JungleAudio.playSurface(onDeck ? 'wood' : 'grass', Math.min(1, delta.length() * 5));
             }
           }
@@ -793,7 +986,6 @@
             if (into < 0) { this.velocity.x -= into * nx; this.velocity.z -= into * nz; }
           }
         }
-
 
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) {
@@ -871,27 +1063,25 @@
     /* ------------------------------------------------------------------
        gt-computer: the treehouse computer (Gorilla Tag style).
        - A slanted keyboard you press by TOUCHING keys with your hands.
-       - A big screen with four menus: ROOM, NAME, COLOR, TURN.
+       - A big screen with menus: ROOM, NAME, COLOR, TURN, MODES, SHOP (+ MIC key).
        - OPTION 1/2/3 keys pick choices, ENTER confirms, DELETE erases.
        Desktop preview: click the keys with the mouse.
-       Everything is drawn with 3 draw calls (keys, key labels, screen) plus
-       a few solid boxes, so it is cheap for the Quest 2.
     ------------------------------------------------------------------ */
     AFRAME.registerComponent('gt-computer', {
       // reach = how many meters ABOVE a key your fingertip can be and still press it.
-      // Bigger = easier to press from above (try 0.06). Smaller = you must really touch the key.
       schema: { reach: { default: 0.045 } },
       init: function () {
         const T = AFRAME.THREE, self = this, root = this.el.object3D;
         const KH = 0.05, U = 0.17, KW = 0.15;           // key height, key pitch, key size (meters)
         this.KH = KH;
-        this.page = 'MAIN';                              // MAIN | ROOM | NAME | COLOR | TURN
+        this.page = 'MAIN';                              // MAIN | ROOM | NAME | COLOR | TURN | MODES | SHOP
         this.roomInput = '';
         this.nameInput = window.JungleProfile.name;
         this.colorSel = 0;                               // 0 = red, 1 = green, 2 = blue
         this.notice = ''; this.noticeUntil = 0;
-        this.net = { room: '', connected: false, hosting: false, players: 0, status: '' };
+        this.net = { room: '', connected: false, hosting: false, players: 0, status: '', mode: '' };
         this.dirty = true;
+        this.lastSec = -1;
         this.hands = [null, null];
         this.handState = [{ last: -1, t: 0 }, { last: -1, t: 0 }];
         this.lastBuzz = [0, 0];
@@ -941,8 +1131,10 @@
         addKey('opt3', 'OPTION 3', 0.00, bz, 0.32, 'opt');
         addKey('delete', 'DELETE', 0.34, bz, 0.32, 'del');
         addKey('enter', 'ENTER', 0.68, bz, 0.32, 'enter');
-        ['ROOM', 'NAME', 'COLOR', 'TURN', 'MIC'].forEach(function (m, i) {
-          addKey('menu:' + m, m, 1.12, -0.34 + i * U, 0.32, 'menu');
+        // Menu keys in two columns on the right side: [name, column, row]
+        [['ROOM', 0, 0], ['NAME', 0, 1], ['COLOR', 0, 2], ['TURN', 0, 3], ['MIC', 0, 4],
+         ['MODES', 1, 0], ['SHOP', 1, 1]].forEach(function (m) {
+          addKey('menu:' + m[0], m[0], m[1] ? 1.25 : 1.04, -0.34 + m[2] * U, 0.19, 'menu');
         });
         this.KIND_COLOR = { char: '#2a5f45', opt: '#8a5a1e', del: '#a33a3a', enter: '#1f9d55', menu: '#1d6b8f' };
 
@@ -1018,8 +1210,10 @@
         /* ---------- events ---------- */
         this.onNet = function (e) { self.net = e.detail; self.dirty = true; };
         this.onProfile = function () { self.dirty = true; };
+        this.onCoins = function (e) { self.say('+' + e.detail + ' COINS! 12 HOUR BONUS'); };
         window.addEventListener('jvr-net', this.onNet);
         window.addEventListener('jvr-profile', this.onProfile);
+        window.addEventListener('jvr-coins', this.onCoins);
         this.onDown = function (e) { self.md = { x: e.clientX, y: e.clientY }; };
         this.onUp = function (e) {
           const md = self.md; self.md = null;
@@ -1036,6 +1230,7 @@
       remove: function () {
         window.removeEventListener('jvr-net', this.onNet);
         window.removeEventListener('jvr-profile', this.onProfile);
+        window.removeEventListener('jvr-coins', this.onCoins);
         window.removeEventListener('mousedown', this.onDown);
         window.removeEventListener('mouseup', this.onUp);
       },
@@ -1048,7 +1243,7 @@
         this.rr(g, c.x + 6, c.y + 6, c.w - 12, c.h - 12, 18); g.fill();
         g.fillStyle = state ? '#0c2a1b' : '#ffffff';
         g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.font = 'bold ' + (k.label.length > 1 ? 40 : 76) + 'px Arial';
+        g.font = 'bold ' + (k.label.length > 1 ? (k.w < 0.2 ? 29 : 40) : 76) + 'px Arial';
         g.fillText(k.label, c.x + c.w / 2, c.y + c.h / 2 + 3);
       },
       rr: function (g, x, y, w, h, r) {
@@ -1071,13 +1266,13 @@
         g.textBaseline = 'middle';
 
         text('JUNGLEVR', 40, 58, 54, '#7cff9b', 'left');
-        text(net.connected ? ('ROOM ' + net.room + '  -  ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
+        text(net.connected ? ((net.mode === 'TAG' ? 'TAG' : (net.mode === 'CASUAL' ? 'CASUAL' : 'ROOM ' + net.room)) + '  -  ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
                            : 'NOT IN A ROOM', W - 40, 58, 30, net.connected ? '#baffc9' : '#8fb59c', 'right');
-        ['ROOM', 'NAME', 'COLOR', 'TURN'].forEach(function (t, i) {
+        ['ROOM', 'NAME', 'COLOR', 'TURN', 'MODES', 'SHOP'].forEach(function (t, i) {
           const on = self.page === t;
           g.fillStyle = on ? '#7cff9b' : '#14513a';
-          self.rr(g, 40 + i * 190, 100, 172, 50, 12); g.fill();
-          text(t, 40 + i * 190 + 86, 126, 28, on ? '#08281c' : '#baffc9');
+          self.rr(g, 40 + i * 160, 100, 150, 50, 12); g.fill();
+          text(t, 40 + i * 160 + 75, 126, 24, on ? '#08281c' : '#baffc9');
         });
 
         const codeBox = function (s) {
@@ -1086,12 +1281,12 @@
         };
 
         if (this.page === 'MAIN') {
-          text('WELCOME, ' + P.name, 512, 215, 50, '#ffffff');
-          text('TOUCH THE KEYS WITH YOUR HANDS', 512, 280, 32, '#baffc9');
-          text('ROOM  -  JOIN OR CREATE A ROOM', 150, 345, 30, '#ffffff', 'left');
-          text('NAME  -  CHOOSE YOUR NAME', 150, 390, 30, '#ffffff', 'left');
-          text('COLOR  -  PICK YOUR FUR COLOR', 150, 435, 30, '#ffffff', 'left');
-          text('TURN  -  SNAP OR SMOOTH TURNING', 150, 480, 30, '#ffffff', 'left');
+          text('WELCOME, ' + P.name, 512, 200, 46, '#ffffff');
+          text('COINS: ' + P.coins + '    NEXT +100 IN ' + P.fmtLeft(), 512, 252, 30, '#ffe14d');
+          text('TOUCH THE KEYS WITH YOUR HANDS', 512, 296, 26, '#baffc9');
+          ['ROOM  -  JOIN OR CREATE A PRIVATE ROOM', 'MODES  -  CASUAL OR TAG LOBBY', 'NAME  -  CHOOSE YOUR NAME',
+           'COLOR  -  PICK YOUR FUR COLOR', 'TURN  -  SNAP OR SMOOTH TURNING', 'SHOP  -  YOUR COINS AND LOOKS']
+            .forEach(function (s, i) { text(s, 150, 340 + i * 32, 26, '#ffffff', 'left'); });
         } else if (this.page === 'ROOM') {
           if (net.connected) {
             text('YOU ARE IN ROOM', 512, 205, 34, '#9be8b4');
@@ -1139,9 +1334,28 @@
           }
           text('TURN SPEED: ' + P.turnSpeed + '    (NUMBER KEYS 1-9)', 512, 430, 34, '#ffffff');
           text('USE THE RIGHT THUMBSTICK TO TURN', 512, 480, 28, '#baffc9');
+        } else if (this.page === 'MODES') {
+          text('CHOOSE A MODE', 512, 195, 36, '#9be8b4');
+          [['OPTION 1', 'CASUAL', 'HANG OUT AND EXPLORE', 'CASUAL'], ['OPTION 2', 'TAG', 'A RANDOM LION TAGS PLAYERS', 'TAG']]
+            .forEach(function (m, i) {
+              const y = 262 + i * 78, on = net.connected && net.mode === m[3];
+              g.fillStyle = on ? '#7cff9b' : '#14513a'; self.rr(g, 110, y - 33, 804, 66, 12); g.fill();
+              text(m[0] + '   ' + m[1] + ' - ' + m[2], 140, y, 30, on ? '#08281c' : '#ffffff', 'left');
+            });
+          text(net.connected ? ('NOW IN ' + (net.mode || 'ROOM') + ' LOBBY - ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
+                             : 'YOU ARE NOT IN A LOBBY', 512, 410, 30, '#baffc9');
+          text('OPTION 3 = LEAVE LOBBY', 512, 455, 30, '#ffffff');
+          text('TAG: THE LION IS PICKED AT RANDOM. TOUCH SOMEONE TO PASS IT ON!', 512, 497, 21, '#ffe14d');
+        } else if (this.page === 'SHOP') {
+          text('YOUR WALLET', 512, 195, 34, '#9be8b4');
+          text(P.coins + ' COINS', 512, 262, 76, '#ffe14d');
+          text('NEXT +100 COINS IN ' + P.fmtLeft(), 512, 322, 30, '#ffffff');
+          text('HAT: ' + window.cosmeticName(P.equipped.hat) + '      SCARF: ' + window.cosmeticName(P.equipped.scarf), 512, 380, 28, '#baffc9');
+          text('OPTION 1 = REMOVE HAT      OPTION 2 = REMOVE SCARF', 512, 430, 24, '#ffffff');
+          text('BUY ITEMS IN THE SHOP ROOM (WEST SIDE)', 512, 480, 28, '#ffe14d');
         }
 
-        const foot = this.notice || (this.page === 'ROOM' ? net.status : '');
+        const foot = this.notice || ((this.page === 'ROOM' || this.page === 'MODES') ? net.status : '');
         if (foot) text(foot.slice(0, 44), 512, 538, 30, '#ffe14d');
         this.scTex.needsUpdate = true;
         this.dirty = false;
@@ -1155,15 +1369,21 @@
       },
 
       press: function (idx, hand) {
-        const k = this.keys[idx], P = window.JungleProfile, id = k.id;
+        const k = this.keys[idx], P = window.JungleProfile, id = k.id, self = this;
         let ok = true;
         this.flash(idx);
         if (hand >= 0) this.buzz(hand);
         if (id.indexOf('menu:') === 0) {
-          this.page = id.slice(5);
-          if (this.page === 'NAME') this.nameInput = P.name;
-          if (this.page === 'MIC' && window.JungleNet) window.JungleNet.toggleMic();
-          this.say(this.page === 'MIC' ? (window.JungleNet && window.JungleNet.micOn() ? 'MICROPHONE ON' : 'MICROPHONE OFF') : '');
+          const m = id.slice(5);
+          if (m === 'MIC') {
+            Promise.resolve(window.JungleNet && window.JungleNet.toggleMic()).then(function () {
+              self.say(window.JungleNet && window.JungleNet.micOn() ? 'MICROPHONE ON' : 'MICROPHONE OFF');
+            });
+          } else {
+            this.page = m;
+            if (m === 'NAME') this.nameInput = P.name;
+            this.say('');
+          }
         } else if (id.indexOf('c:') === 0) {
           ok = this.typeChar(id.charAt(2));
         } else if (id === 'delete') {
@@ -1226,6 +1446,19 @@
 
       option: function (n) {
         const P = window.JungleProfile;
+        if (this.page === 'MODES') {
+          if (n === 3) {
+            if (this.net.connected && window.JungleNet) { window.JungleNet.leave(); return true; }
+            this.say('YOU ARE NOT IN A LOBBY'); return false;
+          }
+          if (window.JungleNet) window.JungleNet.enterMode(n === 1 ? 'CASUAL' : 'TAG');
+          this.say(n === 1 ? 'JOINING A CASUAL LOBBY...' : 'JOINING A TAG LOBBY...'); return true;
+        }
+        if (this.page === 'SHOP') {
+          if (n === 1) { P.unequip('hat'); this.say('HAT REMOVED'); return true; }
+          if (n === 2) { P.unequip('scarf'); this.say('SCARF REMOVED'); return true; }
+          this.say('THAT OPTION IS NOT USED HERE'); return false;
+        }
         if (this.page === 'ROOM') {
           if (n === 1 && !this.net.connected) {
             const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = '';
@@ -1330,6 +1563,8 @@
 
       tick: function (time) {
         if (this.notice && time > this.noticeUntil) { this.notice = ''; this.dirty = true; }
+        const sec = Math.floor(time / 1000);                // keep the bonus countdown ticking
+        if (sec !== this.lastSec) { this.lastSec = sec; if (this.page === 'MAIN' || this.page === 'SHOP') this.dirty = true; }
         if (this.dirty) this.draw();
 
         // let the key glow fade after a moment
@@ -1360,105 +1595,279 @@
       }
     });
 
-    // Full third-person avatar used for other players in the room.
+    /* ------------------------------------------------------------------
+       gt-shop: the shop room. Eight pedestals show hats and scarves.
+       TOUCH the button in front of a pedestal with your hand to buy it
+       (costs coins). Touch it again to wear / remove an item you own.
+       A mirror monkey in the middle shows how you look.
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('gt-shop', {
+      init: function () {
+        const T = AFRAME.THREE, self = this, root = this.el.object3D;
+        this.v = new T.Vector3(); this.w = new T.Vector3();
+        this.items = []; this.hands = [null, null];
+        this.st = [{ last: -1, t: 0 }, { last: -1, t: 0 }];
+        this.msg = ''; this.msgUntil = 0; this.lastSec = -1;
+        const mat = function (c) { return new T.MeshLambertMaterial({ color: c, flatShading: true }); };
+        const stone = mat(0x7a6650), topMat = mat(0x3d3128);
+        const list = window.COSMETICS, n = list.length, R = 3.3;
+        const makeCanvas = function (w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+        const makeLabel = function (canvas, mw, mh) {
+          const tex = new T.CanvasTexture(canvas);
+          if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
+          const m = new T.Mesh(new T.PlaneGeometry(mw, mh),
+            new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide, toneMapped: false }));
+          m.userData.tex = tex; return m;
+        };
+        list.forEach(function (c, i) {
+          const th = (115 + i * 130 / (n - 1)) * Math.PI / 180;      // pedestals curve around the far (west) wall
+          const ped = new T.Group();
+          ped.position.set(Math.cos(th) * R, 0, Math.sin(th) * R);
+          ped.rotation.y = Math.atan2(-Math.cos(th), -Math.sin(th)); // local +z faces the middle of the room
+          root.add(ped);
+          const base = new T.Mesh(new T.CylinderGeometry(0.38, 0.45, 1.0, 10), stone); base.position.y = 0.5; ped.add(base);
+          const plate = new T.Mesh(new T.CylinderGeometry(0.42, 0.42, 0.06, 10), topMat); plate.position.y = 1.03; ped.add(plate);
+          const button = new T.Mesh(new T.BoxGeometry(0.3, 0.05, 0.16), new T.MeshLambertMaterial({ color: 0x2fbf6b }));
+          button.position.set(0, 1.08, 0.2); ped.add(button);
+          const holder = new T.Group(); holder.position.set(0, 1.5, -0.05); ped.add(holder);
+          const item = window.makeCosmetic(c.id); if (item) holder.add(item);
+          const canvas = makeCanvas(256, 128), label = makeLabel(canvas, 1.1, 0.55);
+          label.position.set(0, 2.5, 0.05); ped.add(label);
+          self.items.push({ c: c, ped: ped, button: button, holder: holder, canvas: canvas, label: label });
+        });
+
+        // Wallet sign on the far wall
+        this.walletCanvas = makeCanvas(512, 100);
+        this.wallet = makeLabel(this.walletCanvas, 2.6, 0.5);
+        this.wallet.position.set(-4.0, 2.95, 0); this.wallet.rotation.y = Math.PI / 2; root.add(this.wallet);
+
+        // Mirror monkey: shows your fur color and what you are wearing
+        this.mirror = document.createElement('a-entity');
+        this.mirror.setAttribute('remote-monkey', '');
+        this.mirror.setAttribute('rotation', '0 -90 0');
+        this.el.appendChild(this.mirror);
+
+        this.onProfile = function () { self.refresh(); };
+        window.addEventListener('jvr-profile', this.onProfile);
+        this.refresh();
+      },
+      remove: function () { window.removeEventListener('jvr-profile', this.onProfile); },
+
+      refresh: function () {
+        const P = window.JungleProfile;
+        this.items.forEach(function (it) {
+          const owned = P.owned.indexOf(it.c.id) >= 0, eq = P.equipped[it.c.slot] === it.c.id;
+          const g = it.canvas.getContext('2d');
+          g.fillStyle = '#0d2a1f'; g.fillRect(0, 0, 256, 128);
+          g.strokeStyle = eq ? '#2b8fd9' : (owned ? '#d9a92b' : '#7cff9b'); g.lineWidth = 6; g.strokeRect(3, 3, 250, 122);
+          g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.fillStyle = '#ffffff'; g.font = 'bold 28px Arial'; g.fillText(it.c.name, 128, 30);
+          g.fillStyle = '#ffe14d'; g.font = 'bold 32px Arial'; g.fillText(owned ? 'OWNED' : (it.c.price + ' COINS'), 128, 68);
+          g.fillStyle = '#baffc9'; g.font = 'bold 19px Arial';
+          g.fillText(eq ? 'WEARING - TOUCH TO REMOVE' : (owned ? 'TOUCH BUTTON TO WEAR' : 'TOUCH BUTTON TO BUY'), 128, 103);
+          it.label.userData.tex.needsUpdate = true;
+          it.button.material.color.set(eq ? 0x2b8fd9 : (owned ? 0xd9a92b : (P.coins >= it.c.price ? 0x2fbf6b : 0xa33a3a)));
+        });
+        this.mirror.setAttribute('remote-monkey', { color: P.hex, hat: P.equipped.hat, scarf: P.equipped.scarf });
+        this.drawWallet();
+      },
+
+      drawWallet: function () {
+        const g = this.walletCanvas.getContext('2d'), P = window.JungleProfile;
+        g.fillStyle = '#0d2a1f'; g.fillRect(0, 0, 512, 100);
+        g.strokeStyle = '#ffe14d'; g.lineWidth = 6; g.strokeRect(3, 3, 506, 94);
+        g.textBaseline = 'middle';
+        g.textAlign = 'left'; g.fillStyle = '#ffe14d'; g.font = 'bold 40px Arial'; g.fillText('COINS ' + P.coins, 24, 36);
+        const showMsg = this.el.sceneEl.time < this.msgUntil;
+        g.textAlign = 'right'; g.fillStyle = showMsg ? '#ffffff' : '#baffc9'; g.font = 'bold ' + (showMsg ? 26 : 24) + 'px Arial';
+        g.fillText(showMsg ? this.msg : 'NEXT +100 IN ' + P.fmtLeft(), 488, 36);
+        g.textAlign = 'center'; g.fillStyle = '#baffc9'; g.font = 'bold 22px Arial';
+        g.fillText('TREEHOUSE SHOP - TOUCH A BUTTON', 256, 77);
+        this.wallet.userData.tex.needsUpdate = true;
+      },
+
+      say: function (m) { this.msg = m; this.msgUntil = this.el.sceneEl.time + 3000; this.drawWallet(); },
+
+      touch: function (i, h) {
+        const c = this.items[i].c, P = window.JungleProfile; let kind = 'key';
+        if (P.owned.indexOf(c.id) < 0) {
+          if (P.buy(c.id) === 'bought') this.say('BOUGHT ' + c.name + '!');
+          else { kind = 'bad'; this.say('NEED ' + (c.price - P.coins) + ' MORE COINS'); }
+        } else {
+          P.toggleEquip(c.id);
+          this.say(P.equipped[c.slot] === c.id ? 'NOW WEARING ' + c.name : 'REMOVED ' + c.name);
+        }
+        const comp = document.getElementById('computer'), gc = comp && comp.components['gt-computer'];
+        if (gc) { gc.beep(kind); gc.buzz(h); }
+      },
+
+      tick: function (time, dt) {
+        const spin = (dt || 16) * 0.0012;
+        this.items.forEach(function (it) { it.holder.rotation.y += spin; });
+        const sec = Math.floor(time / 1000);
+        if (sec !== this.lastSec) { this.lastSec = sec; this.drawWallet(); }
+        const rig = document.getElementById('rig'); if (!rig) return;
+        const ep = this.el.object3D.position, rp = rig.object3D.position;
+        if ((rp.x - ep.x) * (rp.x - ep.x) + (rp.z - ep.z) * (rp.z - ep.z) > 100 || Math.abs(rp.y - ep.y) > 4) {
+          this.st[0].last = -1; this.st[1].last = -1; return;
+        }
+        for (let h = 0; h < 2; h++) {
+          if (!this.hands[h]) this.hands[h] = document.getElementById(h ? 'rightHand' : 'leftHand');
+          const el = this.hands[h], st = this.st[h];
+          if (!el || !el.object3D) continue;
+          this.v.set(0, -0.02, -0.08);                       // fingertip-ish point in front of the controller
+          el.object3D.localToWorld(this.v);
+          let hit = -1;
+          for (let i = 0; i < this.items.length; i++) {
+            this.w.copy(this.v); this.items[i].ped.worldToLocal(this.w);
+            if (Math.abs(this.w.x) < 0.2 && this.w.z > 0.07 && this.w.z < 0.33 && this.w.y > 1.0 && this.w.y < 1.2) { hit = i; break; }
+          }
+          if (hit !== st.last) {
+            st.last = hit;
+            if (hit >= 0 && time - st.t > 200) { st.t = time; this.touch(hit, h); }
+          }
+        }
+      }
+    });
+
+    // Full third-person avatar used for other players in the room (and the shop mirror).
     AFRAME.registerComponent('remote-monkey', {
-      schema: { color: { type: 'color', default: '#956044' } },
+      schema: {
+        color: { type: 'color', default: '#956044' },
+        hat: { default: '' },
+        scarf: { default: '' },
+        lion: { default: false }
+      },
       init: function () {
         const T = AFRAME.THREE, root = this.el.object3D;
         this.clock = 0; this.nextBlink = 1.5 + Math.random() * 2.5; this.blinkLeft = 0;
         this.audioAnalyser = null; this.audioData = null;
+        this.cos = {};
         this.fur = new T.MeshLambertMaterial({ color: this.data.color, flatShading: true });
         this.darkFur = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
         this.skin = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
         this.eyeWhite = new T.MeshLambertMaterial({ color: '#fff4df' });
         this.pupilMat = new T.MeshBasicMaterial({ color: '#17110e' });
         this.mouthMat = new T.MeshLambertMaterial({ color: '#25130f' });
-        // A distinct golden lion mane, muzzle and brow for the current tagger.
+        // A distinct golden lion mane and nose for the current tagger.
         this.lionGroup = new T.Group(); root.add(this.lionGroup);
-        this.lionMane = new T.Mesh(new T.SphereGeometry(.405, 16, 12), new T.MeshLambertMaterial({color:'#c87524', flatShading:true}));
-        this.lionMane.position.set(0,1.79,.015); this.lionMane.scale.set(1.12,1.08,.82); this.lionGroup.add(this.lionMane);
-        for(let i=0;i<12;i++) { const a=i*Math.PI*2/12; const tuft=new T.Mesh(new T.ConeGeometry(.105,.22,7),this.lionMane.material); tuft.position.set(Math.cos(a)*.34,1.79+Math.sin(a)*.32,.015); tuft.rotation.z=-a; this.lionGroup.add(tuft); }
-        this.lionNose = new T.Mesh(new T.SphereGeometry(.055,10,8),new T.MeshLambertMaterial({color:'#3a2119'}));
-        this.lionNose.position.set(0,1.705,-.39); this.lionGroup.add(this.lionNose);
+        this.lionMane = new T.Mesh(new T.SphereGeometry(.405, 16, 12), new T.MeshLambertMaterial({ color: '#c87524', flatShading: true }));
+        this.lionMane.position.set(0, 1.79, .015); this.lionMane.scale.set(1.12, 1.08, .82); this.lionGroup.add(this.lionMane);
+        for (let i = 0; i < 12; i++) {
+          const a = i * Math.PI * 2 / 12;
+          const tuft = new T.Mesh(new T.ConeGeometry(.105, .22, 7), this.lionMane.material);
+          tuft.position.set(Math.cos(a) * .34, 1.79 + Math.sin(a) * .32, .015); tuft.rotation.z = -a; this.lionGroup.add(tuft);
+        }
+        this.lionNose = new T.Mesh(new T.SphereGeometry(.055, 10, 8), new T.MeshLambertMaterial({ color: '#3a2119' }));
+        this.lionNose.position.set(0, 1.705, -.39); this.lionGroup.add(this.lionNose);
         this.lionGroup.visible = false;
-        const add = (geo, mat, pos, scale, parent=root) => {
-          const m = new T.Mesh(geo, mat); m.position.set(...pos); if(scale)m.scale.set(...scale); parent.add(m); return m;
+        const add = (geo, mat, pos, scale, parent = root) => {
+          const m = new T.Mesh(geo, mat); m.position.set(...pos); if (scale) m.scale.set(...scale); parent.add(m); return m;
         };
-        const sphere = (r, mat, pos, scale, parent=root) => add(new T.SphereGeometry(r, 12, 9),mat,pos,scale,parent);
-        this.body = sphere(.34,this.fur,[0,1.02,0],[.78,1.12,.62]);
-        this.belly = sphere(.25,this.fur,[0,1.02,-.13],[.9,1.1,.45]);
-        this.head = sphere(.29,this.fur,[0,1.78,-.015],[1.05,.96,.9]);
-        sphere(.105,this.fur,[-.285,1.79,0],[1,.95,.7]); sphere(.105,this.fur,[.285,1.79,0],[1,.95,.7]);
-        this.muzzle = sphere(.145,this.skin,[0,1.69,-.245],[1.15,.72,.62]);
-        this.mouth = sphere(.055,this.mouthMat,[0,1.625,-.365],[.95,.15,.25]);
-        this.eyes=[];
-        [-1,1].forEach(side=>{
-          sphere(.063,this.eyeWhite,[side*.105,1.825,-.245],[.82,1.05,.48]);
-          sphere(.027,this.pupilMat,[side*.105,1.825,-.282],[.85,1,.5]);
-          const lid=sphere(.067,this.fur,[side*.105,1.84,-.29],[.9,.02,.4]); this.eyes.push(lid);
+        const sphere = (r, mat, pos, scale, parent = root) => add(new T.SphereGeometry(r, 12, 9), mat, pos, scale, parent);
+        this.body = sphere(.34, this.fur, [0, 1.02, 0], [.78, 1.12, .62]);
+        this.belly = sphere(.25, this.fur, [0, 1.02, -.13], [.9, 1.1, .45]);
+        this.head = sphere(.29, this.fur, [0, 1.78, -.015], [1.05, .96, .9]);
+        sphere(.105, this.fur, [-.285, 1.79, 0], [1, .95, .7]); sphere(.105, this.fur, [.285, 1.79, 0], [1, .95, .7]);
+        this.muzzle = sphere(.145, this.skin, [0, 1.69, -.245], [1.15, .72, .62]);
+        this.mouth = sphere(.055, this.mouthMat, [0, 1.625, -.365], [.95, .15, .25]);
+        this.eyes = [];
+        [-1, 1].forEach(side => {
+          sphere(.063, this.eyeWhite, [side * .105, 1.825, -.245], [.82, 1.05, .48]);
+          sphere(.027, this.pupilMat, [side * .105, 1.825, -.282], [.85, 1, .5]);
+          const lid = sphere(.067, this.fur, [side * .105, 1.84, -.29], [.9, .02, .4]); this.eyes.push(lid);
         });
-        this.arms=[];
-        [-1,1].forEach(side=>{
-          const pivot=new T.Group(); pivot.position.set(side*.27,1.38,0); root.add(pivot);
-          const upper=add(new T.CylinderGeometry(.075,.105,.48,10),this.fur,[0,-.24,0],[1,1,1],pivot); upper.rotation.z=side*-.13;
-          const elbow=sphere(.083,this.fur,[side*-.025,-.48,0],[1,1,1],pivot);
-          const fore=add(new T.CylinderGeometry(.055,.08,.43,10),this.fur,[side*-.035,-.69,-.015],[1,1,1],pivot); fore.rotation.z=side*.06;
-          const hand=sphere(.105,this.fur,[side*-.04,-.94,-.045],[1.15,.75,1.1],pivot);
-          for(let j=0;j<3;j++) sphere(.028,this.skin,[side*-.04+(j-1)*.045,-1.015,-.105],[.8,.8,1.5],pivot);
-          this.arms.push({pivot,side});
+        this.arms = [];
+        [-1, 1].forEach(side => {
+          const pivot = new T.Group(); pivot.position.set(side * .27, 1.38, 0); root.add(pivot);
+          const upper = add(new T.CylinderGeometry(.075, .105, .48, 10), this.fur, [0, -.24, 0], [1, 1, 1], pivot); upper.rotation.z = side * -.13;
+          const elbow = sphere(.083, this.fur, [side * -.025, -.48, 0], [1, 1, 1], pivot);
+          const fore = add(new T.CylinderGeometry(.055, .08, .43, 10), this.fur, [side * -.035, -.69, -.015], [1, 1, 1], pivot); fore.rotation.z = side * .06;
+          const hand = sphere(.105, this.fur, [side * -.04, -.94, -.045], [1.15, .75, 1.1], pivot);
+          for (let j = 0; j < 3; j++) sphere(.028, this.skin, [side * -.04 + (j - 1) * .045, -1.015, -.105], [.8, .8, 1.5], pivot);
+          this.arms.push({ pivot, side });
         });
-        sphere(.16,this.fur,[0,.62,.015],[.9,.7,.75]);
+        sphere(.16, this.fur, [0, .62, .015], [.9, .7, .75]);
+        this.applyLook();
       },
-      setAudioStream: function(stream) {
+      setAudioStream: function (stream) {
         try {
-          const Ctx=window.AudioContext||window.webkitAudioContext; if(!Ctx)return;
-          if(!this.audioContext)this.audioContext=new Ctx();
-          const source=this.audioContext.createMediaStreamSource(stream);
-          const analyser=this.audioContext.createAnalyser(); analyser.fftSize=256; source.connect(analyser);
-          this.audioSource=source; this.audioAnalyser=analyser; this.audioData=new Uint8Array(analyser.frequencyBinCount);
-        } catch(e) { console.warn('Remote mouth animation unavailable',e); }
+          const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
+          if (!this.audioContext) this.audioContext = new Ctx();
+          const source = this.audioContext.createMediaStreamSource(stream);
+          const analyser = this.audioContext.createAnalyser(); analyser.fftSize = 256; source.connect(analyser);
+          this.audioSource = source; this.audioAnalyser = analyser; this.audioData = new Uint8Array(analyser.frequencyBinCount);
+        } catch (e) { console.warn('Remote mouth animation unavailable', e); }
       },
-      tick: function(time, dt) {
-        const d=Math.min((dt||16)/1000,.05); this.clock+=d;
-        this.arms.forEach(a=>{ a.pivot.rotation.x=Math.sin(this.clock*3.1+a.side)*.19; a.pivot.rotation.z=a.side*(.08+Math.sin(this.clock*2.2+a.side)*.08); });
-        if(this.blinkLeft>0){ this.blinkLeft-=d; const v=this.blinkLeft>.10? .08 : Math.max(.08,this.blinkLeft/.10); this.eyes.forEach(e=>e.scale.y=.02*v); }
-        else { this.eyes.forEach(e=>e.scale.y=.02); this.nextBlink-=d; if(this.nextBlink<=0){this.blinkLeft=.18;this.nextBlink=2.1+Math.random()*3.8;} }
-        let level=0;
-        if(this.audioAnalyser&&this.audioData){this.audioAnalyser.getByteFrequencyData(this.audioData);let sum=0;for(let i=2;i<18;i++)sum+=this.audioData[i];level=Math.min(1,(sum/16)/95);}
-        this.mouth.scale.y=.12+level*.9;
-        this.head.rotation.y=Math.sin(this.clock*.75)*.045;
+      tick: function (time, dt) {
+        const d = Math.min((dt || 16) / 1000, .05); this.clock += d;
+        this.arms.forEach(a => { a.pivot.rotation.x = Math.sin(this.clock * 3.1 + a.side) * .19; a.pivot.rotation.z = a.side * (.08 + Math.sin(this.clock * 2.2 + a.side) * .08); });
+        if (this.blinkLeft > 0) { this.blinkLeft -= d; const v = this.blinkLeft > .10 ? .08 : Math.max(.08, this.blinkLeft / .10); this.eyes.forEach(e => e.scale.y = .02 * v); }
+        else { this.eyes.forEach(e => e.scale.y = .02); this.nextBlink -= d; if (this.nextBlink <= 0) { this.blinkLeft = .18; this.nextBlink = 2.1 + Math.random() * 3.8; } }
+        let level = 0;
+        if (this.audioAnalyser && this.audioData) { this.audioAnalyser.getByteFrequencyData(this.audioData); let sum = 0; for (let i = 2; i < 18; i++) sum += this.audioData[i]; level = Math.min(1, (sum / 16) / 95); }
+        this.mouth.scale.y = .12 + level * .9;
+        this.head.rotation.y = Math.sin(this.clock * .75) * .045;
       },
-      update: function(old){ if(this.fur)this.fur.color.set(this.data.lion ? '#c98a45' : this.data.color); if(this.lionGroup)this.lionGroup.visible=!!this.data.lion; }
+      setCosmetic: function (slot, id, y) {
+        const cur = this.cos[slot];
+        if (cur && cur.id === id) return;
+        if (cur) this.el.object3D.remove(cur.obj);
+        this.cos[slot] = null;
+        if (!id || !window.makeCosmetic) return;
+        const obj = window.makeCosmetic(id); if (!obj) return;
+        obj.position.set(0, y, -0.015); this.el.object3D.add(obj); this.cos[slot] = { id: id, obj: obj };
+      },
+      applyLook: function () {
+        if (this.fur) this.fur.color.set(this.data.lion ? '#c98a45' : this.data.color);
+        if (this.lionGroup) this.lionGroup.visible = !!this.data.lion;
+        this.setCosmetic('hat', this.data.hat, 1.93);
+        this.setCosmetic('scarf', this.data.scarf, 1.5);
+      },
+      update: function () { if (this.fur) this.applyLook(); }
     });
 
     /* ------------------------------------------------------------------
-       Lightweight peer-to-peer room networking. PeerJS provides signaling;
-       movement is sent directly between players. No account or API key needed.
-       The treehouse computer calls enter() / leave(); the page listens for
-       the 'jvr-net' event to show the room state.
+       Lightweight peer-to-peer rooms. PeerJS provides signaling; movement is
+       sent directly between players. The first player in a lobby is the host
+       and relays everyone's positions to everyone else.
+
+       Modes (computer MODES menu):
+         CASUAL - lobbies CASUAL1..CASUAL5, just hang out.
+         TAG    - lobbies TAG1..TAG5. When 2+ players are in, a random player
+                  becomes the LION. Touch someone to make them the lion.
+       Each lobby holds up to 8 players; if full you roll into the next one.
+       Private rooms made with the ROOM menu are casual.
     ------------------------------------------------------------------ */
     window.JungleNet = (function () {
+      const MAXP = 8, LOBBIES = 5, TAG_COOLDOWN = 3000;
       let peer = null, connections = [], room = '', syncTimer = null, joinTimer = null;
       let localStream = null, micEnabled = false;
       const voiceCalls = new Map();
       const remotes = new Map();
-      let lionId = '', tagTick = null;
+      let lionId = '', tagTick = null, lastTagAt = 0, autoLobby = null;
       const positions = new Map();
       const scene = document.querySelector('a-scene');
       const rig = document.querySelector('#rig');
-      const state = { room: '', connected: false, hosting: false, players: 0, status: '', mic: false };
+      const state = { room: '', connected: false, hosting: false, players: 0, status: '', mic: false, mode: '' };
       const cleanCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      const safeId = (s) => String(s || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+      const cosFor = (slot, id) => {
+        const c = window.COSMETICS.find(x => x.id === id && x.slot === slot);
+        return c ? c.id : '';
+      };
 
-      // Tell everyone listening (computer screen, 2D panel) what is going on.
+      // Tell everyone listening (computer screen, 2D panel, HUD) what is going on.
       function status(msg) {
         if (typeof msg === 'string') state.status = msg;
         state.players = state.connected ? 1 + connections.filter(c => c.open).length : 0;
         const el = document.getElementById('lobbyMessage');
         if (el && state.status) el.textContent = state.status;
         window.dispatchEvent(new CustomEvent('jvr-net', { detail: Object.assign({}, state) }));
+        updateTagHud();
       }
 
-      /* ---- other players: a body, a head and a floating name tag ---- */
+      /* ---- other players: a monkey and a floating name tag ---- */
       function drawTag(entity, name) {
         const c = entity._tagCanvas, g = c.getContext('2d');
         g.clearRect(0, 0, c.width, c.height);
@@ -1482,60 +1891,100 @@
         const tagMesh = new T.Mesh(new T.PlaneGeometry(1.2, 0.3),
           new T.MeshBasicMaterial({ map: entity._tagTex, side: T.DoubleSide, toneMapped: false }));
         entity.appendChild(tag); tag.setObject3D('tag', tagMesh);
-        entity._name = ''; entity._hex = '';
+        entity._name = ''; entity._look = {};
         scene.appendChild(entity); remotes.set(id, entity); return entity;
       }
-      function paint(entity, name, hex) {
-        if (hex && entity._hex !== hex) {
-          entity._hex = hex;
-          const avatar = entity.components && entity.components['remote-monkey'];
-          if (avatar) avatar.el.setAttribute('remote-monkey', 'color: ' + hex);
-          else entity.setAttribute('remote-monkey', 'color: ' + hex);
-        }
-        if (name && entity._name !== name) { entity._name = name; drawTag(entity, name); }
+      // Only touch the avatar when something actually changed.
+      function applyLook(entity, patch) {
+        const cur = entity._look, diff = {};
+        let any = false;
+        Object.keys(patch).forEach(k => {
+          if (patch[k] !== undefined && cur[k] !== patch[k]) { cur[k] = patch[k]; diff[k] = patch[k]; any = true; }
+        });
+        if (any) entity.setAttribute('remote-monkey', diff);
       }
+      function removeRemote(id) {
+        const entity = remotes.get(id); if (entity) { entity.remove(); remotes.delete(id); }
+        positions.delete(id);
+        const audio = document.getElementById('voice-' + id.replace(/[^a-z0-9_-]/gi, '')); if (audio) audio.remove();
+      }
+
+      /* ---- tag mode ---- */
       function updateTagHud() {
-        const hud=document.getElementById('tagHud'); if(!hud)return;
-        hud.style.display=state.connected?'block':'none';
-        const me=peer&&peer.id;
-        hud.textContent=lionId?(lionId===me?'🦁 YOU ARE THE LION! TAG SOMEONE':'🐒 TAG MODE · LION IS HUNTING'):'🐒 TAG MODE · WAITING FOR PLAYERS';
-        hud.style.background=lionId===me?'#8b3d12':'#4b2817';
+        const hud = document.getElementById('tagHud'), vr = document.getElementById('vrHud');
+        const me = peer && peer.id; let msg = '', plain = '';
+        if (state.connected) {
+          if (state.mode === 'TAG') {
+            if (!lionId) { msg = '🐒 TAG LOBBY · WAITING FOR PLAYERS'; plain = 'TAG LOBBY - WAITING FOR PLAYERS'; }
+            else if (lionId === me) { msg = '🦁 YOU ARE THE LION! TAG SOMEONE'; plain = 'YOU ARE THE LION! TAG SOMEONE'; }
+            else { msg = '🐒 TAG · RUN FROM THE LION'; plain = 'TAG - RUN FROM THE LION'; }
+          } else {
+            const m = state.mode === 'CASUAL' ? 'CASUAL LOBBY' : 'ROOM ' + state.room;
+            msg = '🌴 ' + m + ' · ' + state.players + (state.players === 1 ? ' PLAYER' : ' PLAYERS');
+            plain = m + ' - ' + state.players + (state.players === 1 ? ' PLAYER' : ' PLAYERS');
+          }
+        }
+        if (hud) {
+          hud.style.display = msg ? 'block' : 'none'; hud.textContent = msg;
+          hud.style.background = (state.mode === 'TAG' && lionId && lionId === me) ? '#8b3d12' : '#4b2817';
+        }
+        if (vr) vr.setAttribute('value', plain);
       }
-      function broadcastTag() {
-        const packet={type:'tag-state',lion:lionId};
-        connections.slice().forEach(c=>{if(c.open)try{c.send(packet)}catch(e){}});
-        remotes.forEach((e,id)=>{const av=e.components&&e.components['remote-monkey']; if(av)e.setAttribute('remote-monkey','lion: '+(id===lionId));});
-        const rigEl=document.getElementById('rig'); if(rigEl){rigEl.classList.toggle('is-lion',!!lionId&&peer&&lionId===peer.id);}
+      // Show who the lion is (manes on avatars, golden hands for you).
+      function showLion() {
+        remotes.forEach((e, id) => applyLook(e, { lion: state.mode === 'TAG' && id === lionId }));
+        window.JungleLionMe = !!(state.mode === 'TAG' && lionId && peer && lionId === peer.id);
+        window.dispatchEvent(new CustomEvent('jvr-profile'));
         updateTagHud();
       }
-      function chooseLion() {
-        if(!state.hosting||!peer||!peer.id)return;
-        const players=[peer.id,...connections.filter(c=>c.open).map(c=>c.peer)];
-        lionId=players[Math.floor(Math.random()*players.length)]||'';
-        broadcastTag(); status('TAG MODE: '+players.length+' PLAYER'+(players.length===1?'':'S')+' · A RANDOM LION HAS BEEN CHOSEN');
+      function broadcastTag() {
+        const packet = { type: 'tag-state', lion: lionId };
+        connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
+        showLion();
       }
-      function hostHandleHit(conn,targetId) {
-        if(!state.hosting||!lionId||conn.peer!==lionId||!peer)return;
-        const source=positions.get(conn.peer); let target;
-        if(targetId===peer.id){const p=rig.object3D.position;target=[p.x,p.y,p.z];}
-        else target=positions.get(targetId);
-        if(!source||!target)return;
-        const dx=source[0]-target[0],dy=source[1]-target[1],dz=source[2]-target[2];
-        if(dx*dx+dy*dy+dz*dz>1.55*1.55)return;
-        lionId=targetId; broadcastTag(); status('TAG! THE LION HAS CHANGED!');
+      function players() { return peer && peer.id ? [peer.id].concat(connections.filter(c => c.open).map(c => c.peer)) : []; }
+      // Host only: make sure there is a lion when 2+ players are present.
+      function ensureLion() {
+        if (!state.hosting || state.mode !== 'TAG') return;
+        const list = players();
+        if (list.length < 2) lionId = '';
+        else if (!lionId || list.indexOf(lionId) < 0) {
+          lionId = list[Math.floor(Math.random() * list.length)]; lastTagAt = performance.now();
+          status('TAG! A RANDOM LION WAS CHOSEN');
+        }
+        broadcastTag();
       }
+      function setLion(id) { lionId = id; lastTagAt = performance.now(); broadcastTag(); status('TAG! THE LION HAS CHANGED!'); }
+      function tagReady() { return performance.now() - lastTagAt > TAG_COOLDOWN; }
+      function hostHandleHit(conn, targetId) {
+        if (!state.hosting || state.mode !== 'TAG' || !lionId || conn.peer !== lionId || !peer || !tagReady()) return;
+        targetId = safeId(targetId);
+        if (!targetId || targetId === lionId || players().indexOf(targetId) < 0) return;
+        const source = positions.get(conn.peer); let target;
+        if (targetId === peer.id) { const p = rig.object3D.position; target = [p.x, p.y, p.z]; }
+        else target = positions.get(targetId);
+        if (!source || !target) return;
+        const dx = source[0] - target[0], dy = source[1] - target[1], dz = source[2] - target[2];
+        if (dx * dx + dy * dy + dz * dz > 1.55 * 1.55) return;
+        setLion(targetId);
+      }
+      // Only the lion looks for someone to tag.
       function startTagChecks() {
-        if(tagTick)clearInterval(tagTick);
-        tagTick=setInterval(()=>{
-          if(!state.connected||!lionId||!peer)return;
-          const me=peer.id, p=rig.object3D.position;
-          if(lionId===me){
-            remotes.forEach((entity,id)=>{const q=entity.object3D.position;const dx=p.x-q.x,dy=p.y-q.y,dz=p.z-q.z;if(dx*dx+dy*dy+dz*dz<1.45*1.45){if(state.hosting){lionId=id;broadcastTag();status('TAG! THE LION HAS CHANGED!');}else{connections.forEach(c=>{if(c.open)try{c.send({type:'tag-hit',target:id})}catch(e){}});}}});
-          } else {
-            const lion=remotes.get(lionId); if(lion){const q=lion.object3D.position;const dx=p.x-q.x,dy=p.y-q.y,dz=p.z-q.z;if(dx*dx+dy*dy+dz*dz<1.45*1.45){connections.forEach(c=>{if(c.open)try{c.send({type:'tag-hit',target:me})}catch(e){}});}}
-          }
-        },180);
+        if (tagTick) clearInterval(tagTick);
+        tagTick = setInterval(() => {
+          if (!state.connected || state.mode !== 'TAG' || !lionId || !peer || lionId !== peer.id || !tagReady()) return;
+          const p = rig.object3D.position;
+          remotes.forEach((entity, id) => {
+            const q = entity.object3D.position, dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+            if (dx * dx + dy * dy + dz * dz < 1.45 * 1.45) {
+              if (state.hosting) setLion(id);
+              else connections.forEach(c => { if (c.open) { try { c.send({ type: 'tag-hit', target: id }); } catch (e) {} } });
+            }
+          });
+        }, 180);
       }
+
+      /* ---- voice chat ---- */
       function updateMicButton() {
         const b = document.getElementById('micToggle');
         if (b) { b.textContent = micEnabled ? '🎙 MIC ON' : '🎙 MIC OFF'; b.style.background = micEnabled ? '#176b3d' : '#103d2b'; }
@@ -1579,39 +2028,73 @@
         call.on('close', () => voiceCalls.delete(call.peer));
         voiceCalls.set(call.peer, call);
       }
+
+      /* ---- connections ---- */
       function removeConnection(conn) {
+        if (conn._dead) return;
         connections = connections.filter(c => c !== conn);
         const vc = voiceCalls.get(conn.peer); if (vc) { try { vc.close(); } catch (e) {} voiceCalls.delete(conn.peer); }
-        const audio = document.getElementById('voice-' + conn.peer.replace(/[^a-z0-9_-]/gi, '')); if (audio) audio.remove();
-        const entity = remotes.get(conn.peer); if (entity) { entity.remove(); remotes.delete(conn.peer); }
-        if (!state.hosting && connections.length === 0) {
-          state.connected = false; state.room = ''; status('THE HOST LEFT THE ROOM');
+        removeRemote(conn.peer);
+        if (state.hosting) {
+          connections.forEach(c => { if (c.open) { try { c.send({ type: 'left', id: conn.peer }); } catch (e) {} } });
+          ensureLion(); status();
+        } else if (connections.length === 0) {
+          remotes.forEach((e, id) => removeRemote(id));
+          lionId = ''; state.connected = false; state.room = ''; state.mode = '';
+          showLion(); status('THE HOST LEFT THE ROOM');
         } else status();
+      }
+      // The lobby we asked for is full: roll into the next numbered lobby.
+      function nextLobby() {
+        if (autoLobby && autoLobby.i < LOBBIES) {
+          const m = autoLobby.mode, i = autoLobby.i + 1;
+          setTimeout(() => enterLobby(m, i), 50);
+        } else {
+          autoLobby = null; cleanup(); status('LOBBIES ARE FULL - TRY AGAIN LATER');
+        }
       }
       function attach(conn) {
         conn.on('open', () => {
+          if (conn._dead) return;
           if (!connections.includes(conn)) connections.push(conn);
           if (!state.hosting) { state.connected = true; state.room = room; }
-          status('CONNECTED TO ROOM ' + room);
+          if (state.hosting) { try { conn.send({ type: 'mode', mode: state.mode }); } catch (e) {} }
+          status(state.mode === 'TAG' ? 'JOINED TAG LOBBY ' + room : (state.mode === 'CASUAL' ? 'JOINED CASUAL LOBBY ' + room : 'CONNECTED TO ROOM ' + room));
           if (micEnabled) startVoiceCall(conn.peer);
           startTagChecks();
-          if(state.hosting) chooseLion(); else if(lionId) { try{conn.send({type:'tag-state',lion:lionId});}catch(e){} }
-          updateTagHud();
+          if (state.hosting) ensureLion();
         });
         conn.on('data', data => {
-          if(data&&data.type==='tag-state'&&!state.hosting){lionId=String(data.lion||'');broadcastTag();return;}
-          if(data&&data.type==='tag-hit'){hostHandleHit(conn,String(data.target||''));return;}
           // Never trust data from other players: check everything.
-          if (!data || data.type !== 'pos' || !Array.isArray(data.p) || data.p.length !== 3) return;
-          if (!data.p.every(Number.isFinite)) return;
-          positions.set(conn.peer,data.p.slice());
-          const avatar = makeRemote(conn.peer);
-          avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
-          avatar.object3D.rotation.y = Number(data.r) || 0;
+          if (!data || typeof data !== 'object') return;
+          if (data.type === 'mode') { if (!state.hosting) { state.mode = data.mode === 'TAG' ? 'TAG' : 'CASUAL'; status(); showLion(); } return; }
+          if (data.type === 'full') { if (!state.hosting) { conn._dead = true; nextLobby(); } return; }
+          if (data.type === 'tag-state') {
+            if (state.hosting || state.mode !== 'TAG') return;
+            const id = safeId(data.lion);
+            if (id !== lionId) lastTagAt = performance.now();
+            lionId = id; showLion(); return;
+          }
+          if (data.type === 'left') { if (!state.hosting) { removeRemote(safeId(data.id)); status(); } return; }
+          if (data.type === 'tag-hit') { hostHandleHit(conn, data.target); return; }
+          if (data.type !== 'pos' || !Array.isArray(data.p) || data.p.length !== 3) return;
+          if (!data.p.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) return;
+          const pid = state.hosting ? conn.peer : (data.id ? safeId(data.id) : conn.peer);
+          if (!pid || (peer && pid === peer.id)) return;
           const name = String(data.n || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
           const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
-          paint(avatar, name || 'PLAYER', hex);
-          avatar.setAttribute('remote-monkey','lion: '+(conn.peer===lionId));
+          const hat = cosFor('hat', data.h), scarf = cosFor('scarf', data.s);
+          positions.set(pid, data.p.slice());
+          const avatar = makeRemote(pid);
+          avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
+          avatar.object3D.rotation.y = Number(data.r) || 0;
+          if (name && avatar._name !== name) { avatar._name = name; drawTag(avatar, name); }
+          else if (!avatar._name) { avatar._name = 'PLAYER'; drawTag(avatar, 'PLAYER'); }
+          applyLook(avatar, { color: hex || undefined, hat: hat, scarf: scarf, lion: state.mode === 'TAG' && pid === lionId });
+          if (state.hosting) {          // the host passes everyone's movement on to the other players
+            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf };
+            connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } });
+          }
         });
         conn.on('close', () => removeConnection(conn));
         conn.on('error', () => removeConnection(conn));
@@ -1621,8 +2104,8 @@
         syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
           const p = rig.object3D.position, r = rig.object3D.rotation.y, P = window.JungleProfile;
-          const packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex };
-          if(state.hosting&&peer)positions.set(peer.id,packet.p);
+          const packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf };
+          if (state.hosting && peer) positions.set(peer.id, packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
         }, 100);
       }
@@ -1633,32 +2116,47 @@
         cleanup();
         room = cleanCode(customCode || Math.floor(100000 + Math.random() * 900000));
         if (room.length < 4) { status('ROOM CODE MUST BE 4-8 CHARACTERS'); return; }
-        state.hosting = true;
+        state.hosting = true; state.mode = autoLobby ? autoLobby.mode : 'CASUAL';
         status('CREATING ROOM ' + room + '...');
         const me = peer = new Peer('jvr-' + room.toLowerCase());
         me.on('open', () => {
           if (peer !== me) return;
           state.connected = true; state.room = room;
           const input = document.getElementById('roomCode'); if (input) input.value = room;
-          status('ROOM ' + room + ' READY - SHARE THE CODE');
-          positions.set(me.id,[rig.object3D.position.x,rig.object3D.position.y,rig.object3D.position.z]);
-          beginSync(); startTagChecks();
+          status(autoLobby ? 'YOU STARTED ' + state.mode + ' LOBBY ' + room : 'ROOM ' + room + ' READY - SHARE THE CODE');
+          positions.set(me.id, [rig.object3D.position.x, rig.object3D.position.y, rig.object3D.position.z]);
+          beginSync(); startTagChecks(); ensureLion();
         });
-        me.on('connection', attach);
+        me.on('connection', conn => {
+          if (peer !== me) return;
+          if (connections.filter(c => c.open).length >= MAXP - 1) {      // lobby is full: tell them to try the next one
+            conn.on('open', () => {
+              try { conn.send({ type: 'full' }); } catch (e) {}
+              setTimeout(() => { try { conn.close(); } catch (e) {} }, 400);
+            });
+            return;
+          }
+          attach(conn);
+        });
         me.on('call', handleIncomingCall);
         me.on('error', err => {
           if (peer !== me) return;
-          state.connected = false; state.hosting = false; state.room = '';
+          // Two players tried to start the same lobby at once: the other one won, so join it.
+          if (err.type === 'unavailable-id' && autoLobby && (autoLobby.retry = (autoLobby.retry || 0) + 1) <= 3) {
+            const code = room; setTimeout(() => join(code, true), 300); return;
+          }
+          state.connected = false; state.hosting = false; state.room = ''; state.mode = '';
           status(err.type === 'unavailable-id' ? 'ROOM CODE BUSY - TRY ANOTHER' : 'NETWORK ERROR: ' + err.type);
         });
       }
-      // allowCreate = true: if nobody is hosting this code, become the host (what the computer does).
+      // allowCreate = true: if nobody is hosting this code, become the host.
       function join(code, allowCreate) {
         if (!window.Peer) { status('NETWORK LIBRARY DID NOT LOAD'); return; }
         code = cleanCode(code);
         if (code.length < 4) { status('ENTER A 4-8 CHARACTER ROOM CODE'); return; }
         cleanup(); room = code; state.hosting = false;
-        status('JOINING ROOM ' + code + '...');
+        state.mode = autoLobby ? autoLobby.mode : '';
+        status(autoLobby ? 'FINDING A ' + autoLobby.mode + ' LOBBY...' : 'JOINING ROOM ' + code + '...');
         const me = peer = new Peer();
         me.on('open', () => {
           if (peer !== me) return;
@@ -1674,21 +2172,29 @@
           status(err.type === 'peer-unavailable' ? 'NO ROOM WITH THAT CODE' : 'NETWORK ERROR: ' + err.type);
         });
       }
-      function enter(code) { join(code, true); }
-      function leave() { cleanup(); status('YOU LEFT THE ROOM'); }
+      function enterLobby(mode, i) { autoLobby = { mode: mode, i: i }; join(mode + i, true); }
+      function leave() { autoLobby = null; cleanup(); status('YOU LEFT THE ROOM'); }
       function cleanup() {
         if (syncTimer) clearInterval(syncTimer); syncTimer = null;
-        if (tagTick) clearInterval(tagTick); tagTick=null; lionId=''; positions.clear(); updateTagHud();
+        if (tagTick) clearInterval(tagTick); tagTick = null; lionId = ''; positions.clear();
         if (joinTimer) clearTimeout(joinTimer); joinTimer = null;
         const old = peer; peer = null;                       // so late events from the old peer are ignored
-        connections.forEach(c => { try { c.close(); } catch (e) {} }); connections = [];
+        connections.forEach(c => { c._dead = true; try { c.close(); } catch (e) {} }); connections = [];
         remotes.forEach(e => e.remove()); remotes.clear();
         if (old) { try { old.destroy(); } catch (e) {} }
         voiceCalls.forEach(call => { try { call.close(); } catch (e) {} }); voiceCalls.clear();
         document.querySelectorAll('audio[id^="voice-"]').forEach(a => a.remove());
-        state.connected = false; state.hosting = false; state.room = ''; state.players = 0;
+        state.connected = false; state.hosting = false; state.room = ''; state.players = 0; state.mode = '';
+        window.JungleLionMe = false; window.dispatchEvent(new CustomEvent('jvr-profile'));
+        updateTagHud();
       }
-      return { create, join: (c) => join(c, false), enter, leave, cleanup, state, toggleMic, micOn: () => micEnabled };
+      return {
+        create: (c) => { autoLobby = null; create(c); },
+        join: (c) => { autoLobby = null; join(c, false); },
+        enter: (c) => { autoLobby = null; join(c, true); },
+        enterMode: (m) => enterLobby(m === 'TAG' ? 'TAG' : 'CASUAL', 1),
+        leave, cleanup, state, toggleMic, micOn: () => micEnabled
+      };
     })();
 
     /* ------------------------------------------------------------------
@@ -1722,6 +2228,17 @@
       const micToggle = document.getElementById('micToggle');
       micToggle.style.display = 'block';
       micToggle.addEventListener('click', () => { if (window.JungleNet) window.JungleNet.toggleMic(); });
+
+      // Coin counter (desktop preview; in VR read your coins on the computer or shop wall)
+      const coinHud = document.getElementById('coinHud');
+      function updateCoins() {
+        const P = window.JungleProfile;
+        coinHud.textContent = '🪙 ' + P.coins + ' COINS · NEXT +100 IN ' + P.fmtLeft();
+      }
+      coinHud.style.display = 'block'; updateCoins();
+      setInterval(updateCoins, 1000);
+      window.addEventListener('jvr-profile', updateCoins);
+
       const roomCode = document.getElementById('roomCode');
       const lobbyMessage = document.getElementById('lobbyMessage');
       document.getElementById('closeLobby').addEventListener('click', () => lobbyPanel.classList.remove('show'));
@@ -1767,7 +2284,6 @@
       scene.addEventListener('exit-vr', function () {
         overlay.classList.remove('hidden');
         openLobby.style.display = 'block';
-        const rig = document.querySelector('#rig');
         setup();
       });
 
