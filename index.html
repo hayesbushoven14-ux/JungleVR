@@ -69,7 +69,7 @@
     <p class="sub">Step 1 · Jungle world + tracked VR hands</p>
     <button id="enterVR" disabled>Loading…</button>
     <p id="status">Loading the jungle…</p>
-    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump</p>
+    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump<br>🐒 Monkeys: stand by a tree and press E (VR: squeeze TRIGGER on the trunk, pull hands down to climb). You fall after 30s! 🦁 Lions can't climb.</p>
   </div>
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
@@ -422,12 +422,13 @@
         root.add(new T.Mesh(flat, new T.MeshLambertMaterial({ vertexColors: true })));
 
         /* ---------- Trees ---------- */
-        const trunks = [], canopies = [], placed = [];
+        const trunks = [], canopies = [], placed = [], climbables = [];
         const trunkCols = ['#62452f', '#725039', '#806044'];
         const leafCols = ['#315d36', '#426d3b', '#527b43', '#66894a', '#3d6844', '#78934f'];
 
         function addTree(x, z, h, r, big) {
           const y = heightAt(x, z);
+          climbables.push({ x: x, z: z, y: y, h: h, r: r * 0.9, cr: Math.max(0.42, (big ? 7 : 1.5) * 0.42) });
           trunks.push({ x: x, y: y - 0.3, z: z, sx: r, sy: h + 0.3, sz: r, ry: rng() * 6.28, c: pick(trunkCols) });
           const n = big ? 5 : 3;
           for (let i = 0; i < n; i++) {
@@ -478,6 +479,8 @@
         // central lobby tree is deliberately excluded so it cannot block the lobby.
         this.treeObstacles = placed.filter(p => Math.hypot(p.x - LOBBY.x, p.z - LOBBY.z) > 10)
           .map(p => ({ x: p.x, z: p.z, r: Math.max(0.42, p.r * 0.42) }));
+        // Trees monkeys can climb (not the hollow lobby tree).
+        this.climbTrees = climbables.filter(t => Math.hypot(t.x - LOBBY.x, t.z - LOBBY.z) > 10);
         makeInstanced(new T.IcosahedronGeometry(1, 1), flatMat(), canopies);
 
         /* ---------- Rocks, bushes, flowers ---------- */
@@ -1080,10 +1083,21 @@
         // Desktop keyboard walking
         this.keys = {}; this.jumpQueued = false;
         const lobby = () => document.getElementById('lobbyPanel');
+        this.climb = { on: false, t: 0, tree: null, cool: 0, msg: '', msgT: 0, prev: { left: null, right: null }, acc: 0, shown: '' };
+        this.held = { left: false, right: false }; this.gripHeld = { left: false, right: false }; this.grabQueued = false;
+        // On-screen / in-headset climbing message
+        this.climbHud = document.createElement('div');
+        this.climbHud.style.cssText = 'position:fixed;z-index:14;left:50%;top:14px;transform:translateX(-50%);padding:10px 18px;border:2px solid #7cff9b;border-radius:12px;background:rgba(8,40,28,.9);color:#eafff1;font-weight:800;display:none;pointer-events:none;text-align:center';
+        document.body.appendChild(this.climbHud);
+        this.climbText = document.createElement('a-text');
+        this.climbText.setAttribute('align', 'center'); this.climbText.setAttribute('color', '#7cff9b');
+        this.climbText.setAttribute('width', '1.7'); this.climbText.setAttribute('position', '0 0.3 -1'); this.climbText.setAttribute('value', '');
+        if (this.headEl) this.headEl.appendChild(this.climbText);
         this.onKeyDown = (e) => {
           const tag = e.target && e.target.tagName;
           if (tag === 'INPUT' || tag === 'TEXTAREA') return;
           const l = lobby(); if (l && l.classList.contains('show')) return;
+          if (e.code === 'KeyE' && !e.repeat) this.grabQueued = true;
           this.keys[e.code] = true;
           if (e.code === 'Space') { this.jumpQueued = true; e.preventDefault(); }
         };
@@ -1097,10 +1111,105 @@
         // TOUCHING them with your hands - see the gt-computer component.)
         [this.leftHand, this.rightHand].forEach(function (hand) {
           if (!hand) return;
+          const name = hand === self.leftHand ? 'left' : 'right';
           hand.addEventListener('triggerdown', function () {
-            if (!self.started) self.startGame();
+            self.held[name] = true;
+            if (!self.started) self.startGame(); else self.tryClimb(hand);   // trigger on a trunk = grab the tree
+          });
+          hand.addEventListener('triggerup', function () { self.held[name] = false; });
+          hand.addEventListener('gripdown', function () { self.gripHeld[name] = true; });
+          hand.addEventListener('gripup', function () { self.gripHeld[name] = false; });
+          ['abuttondown', 'bbuttondown', 'xbuttondown', 'ybuttondown'].forEach(function (ev) {
+            hand.addEventListener(ev, function () { if (self.climb.on) self.letGo(true, false); });   // face button = jump off
           });
         });
+      },
+
+      /* ---------------- Tree climbing (monkeys only, 30 seconds) ---------------- */
+      say: function (text, secs) { this.climb.msg = text; this.climb.msgT = secs || 2.5; },
+      findTree: function (x, y, z, reach) {
+        const list = (this.worldComponent && this.worldComponent.climbTrees) || [];
+        let best = null, bd = 1e9;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i], dd = Math.hypot(x - t.x, z - t.z) - t.r;
+          if (dd < reach && y > t.y - 0.6 && y < t.y + t.h + 0.6 && dd < bd) { best = t; bd = dd; }
+        }
+        return best;
+      },
+      tryClimb: function (handEl) {
+        if (this.climb.on || !this.started) return;
+        const T = AFRAME.THREE, v = this._hv || (this._hv = new T.Vector3());
+        let tree;
+        if (handEl) { handEl.object3D.getWorldPosition(v); tree = this.findTree(v.x, v.y, v.z, 0.55); }
+        else { const p = this.el.object3D.position; tree = this.findTree(p.x, p.y + 1, p.z, 1.5); }
+        if (!tree) return;
+        if (window.JungleLionMe) { this.say('🦁 LIONS CAN\'T CLIMB TREES!', 2.5); return; }
+        if (this.climb.cool > 0) { this.say('YOUR ARMS ARE TOO TIRED... WAIT A MOMENT', 2); return; }
+        this.startClimb(tree);
+      },
+      startClimb: function (tree) {
+        const c = this.climb;
+        c.on = true; c.t = 30; c.tree = tree; c.prev.left = c.prev.right = null; c.acc = 0;
+        this.velocity.set(0, 0, 0); this.grounded = false;
+        this.previousHands.left = this.previousHands.right = null;
+        this.handState.left.planted = this.handState.right.planted = false;
+        window.JungleClimbing = { x: tree.x, z: tree.z };
+        if (window.JungleAudio) window.JungleAudio.playSurface('wood', 0.5, 0);
+      },
+      letGo: function (jump, tired) {
+        const c = this.climb; if (!c.on) return;
+        c.on = false; window.JungleClimbing = null;
+        const p = this.el.object3D.position, t = c.tree;
+        let nx = p.x - t.x, nz = p.z - t.z; const l = Math.hypot(nx, nz) || 1; nx /= l; nz /= l;
+        const push = jump ? 3.4 : 1.3;
+        this.velocity.set(nx * push, jump ? 3.4 : 0, nz * push);
+        c.cool = tired ? 4 : 1;
+        this.previousHands.left = this.previousHands.right = null;
+        if (tired) this.say('😵 YOU LOST YOUR GRIP AND FELL OUT OF THE TREE!', 3.5);
+      },
+      tickClimb: function (dt, inVR) {
+        const c = this.climb, rig = this.el.object3D, tree = c.tree;
+        c.t -= dt;
+        if (window.JungleLionMe) { this.letGo(false, false); return; }          // lions cannot climb
+        if (c.t <= 0) { this.letGo(false, true); return; }                      // 30 seconds up: you fall!
+        // hug the trunk
+        let dx = rig.position.x - tree.x, dz = rig.position.z - tree.z; const dd = Math.hypot(dx, dz) || 1;
+        const want = tree.r + 0.42, k = 1 - Math.exp(-14 * dt);
+        rig.position.x += (tree.x + dx / dd * want - rig.position.x) * k;
+        rig.position.z += (tree.z + dz / dd * want - rig.position.z) * k;
+        let dy = 0;
+        if (inVR) {
+          ['left', 'right'].forEach((name) => {
+            const hand = name === 'left' ? this.leftHand : this.rightHand; if (!hand) return;
+            const cur = hand.object3D.position.y, prev = c.prev[name]; c.prev[name] = cur;
+            if (prev === null) return;
+            const d = cur - prev;
+            if (this.held[name] && d < 0 && d > -0.35) dy += -d * 1.35;           // pull a hand DOWN while squeezing trigger = climb up
+            if (this.gripHeld[name]) dy -= 1.6 * dt;                              // squeeze grip = slide down
+          });
+        } else {
+          const k2 = this.keys;
+          dy += (((k2.KeyW || k2.ArrowUp) ? 1 : 0) - ((k2.KeyS || k2.ArrowDown) ? 1 : 0)) * 2.2 * dt;
+          if (this.jumpQueued) { this.jumpQueued = false; this.letGo(true, false); return; }
+        }
+        dy = Math.max(-0.12, Math.min(0.12, dy));
+        rig.position.y += dy;
+        const floor = this.floorHeightAt(rig.position.x, rig.position.z), top = tree.y + tree.h - 0.2;
+        if (rig.position.y > top) rig.position.y = top;
+        if (rig.position.y <= floor + 0.02 && dy < 0) { rig.position.y = floor; this.letGo(false, false); return; }
+        if (rig.position.y < floor) rig.position.y = floor;
+        c.acc += Math.abs(dy);
+        if (c.acc > 0.55) { c.acc = 0; if (window.JungleAudio) window.JungleAudio.playSurface('wood', 0.35, Math.random() - .5); }
+        this.velocity.set(0, 0, 0); this.grounded = false;
+      },
+      hudTick: function (dt, inVR) {
+        const c = this.climb; let txt = '';
+        if (c.on) txt = '🐒 CLIMBING · ' + Math.ceil(c.t) + 's LEFT' + (inVR ? ' · PULL HANDS DOWN · GRIP = SLIDE · A/B/X/Y = JUMP OFF' : ' · W/S CLIMB · SPACE = JUMP OFF');
+        else if (c.msgT > 0) { c.msgT -= dt; txt = c.msg; }
+        if (txt !== c.shown) {
+          c.shown = txt; this.climbHud.textContent = txt; this.climbHud.style.display = txt ? 'block' : 'none';
+          if (this.climbText) this.climbText.setAttribute('value', txt);
+        }
       },
 
       remove: function () {
@@ -1244,6 +1353,10 @@
         }
 
         const T = AFRAME.THREE;
+        this.climb.cool = Math.max(0, this.climb.cool - dt);
+        if (!inVR && this.grabQueued) { this.grabQueued = false; if (!this.climb.on) this.tryClimb(null); }   // E near a tree
+        this.hudTick(dt, inVR);
+        if (this.climb.on) { this.tickClimb(dt, inVR); return; }
         const px = rig.position.x, pz = rig.position.z;
         const wasGrounded = this.grounded;
         let pushing = false;
@@ -2021,7 +2134,7 @@
 
         // Mirror monkey: shows your fur color and what you are wearing
         this.mirror = document.createElement('a-entity');
-        this.mirror.setAttribute('remote-monkey', '');
+        this.mirror.setAttribute('remote-monkey', 'demo: true');
         this.mirror.setAttribute('rotation', '0 -90 0');
         this.el.appendChild(this.mirror);
 
@@ -2108,64 +2221,218 @@
       }
     });
 
+    /* ------------------------------------------------------------------
+       JungleTex: procedural fur / skin textures (made once, shared by every avatar).
+       No image files needed - they are painted on a canvas.
+    ------------------------------------------------------------------ */
+    window.JungleTex = (function () {
+      let cache = null;
+      return function () {
+        if (cache) return cache;
+        const T = AFRAME.THREE;
+        const mk = function (w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+        const wrap = function (t, rx, ry, srgb) {
+          t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry);
+          if (srgb && T.SRGBColorSpace) t.colorSpace = T.SRGBColorSpace;
+          t.anisotropy = 4; return t;
+        };
+        // 1. Fur: thousands of tiny curved hair strands + darker clumps
+        const fc = mk(256, 256), fg = fc.getContext('2d');
+        fg.fillStyle = '#d6d6d6'; fg.fillRect(0, 0, 256, 256);
+        for (let i = 0; i < 3600; i++) {
+          const x = Math.random() * 256, y = Math.random() * 256, l = 8 + Math.random() * 26, v = (140 + Math.random() * 115) | 0;
+          fg.strokeStyle = 'rgba(' + v + ',' + v + ',' + v + ',.42)'; fg.lineWidth = 0.7 + Math.random() * 1.3;
+          fg.beginPath(); fg.moveTo(x, y);
+          fg.quadraticCurveTo(x + (Math.random() - .5) * 4, y + l / 2, x + (Math.random() - .5) * 6, y + l); fg.stroke();
+        }
+        for (let i = 0; i < 280; i++) {
+          fg.fillStyle = 'rgba(40,40,40,.09)'; fg.beginPath();
+          fg.arc(Math.random() * 256, Math.random() * 256, 3 + Math.random() * 8, 0, 6.283); fg.fill();
+        }
+        // 2. Skin: pores and fine wrinkles (used as a bump map)
+        const sc = mk(128, 128), sg = sc.getContext('2d');
+        sg.fillStyle = '#e8e8e8'; sg.fillRect(0, 0, 128, 128);
+        for (let i = 0; i < 700; i++) {
+          sg.fillStyle = 'rgba(70,70,70,' + (0.15 + Math.random() * .25) + ')'; sg.beginPath();
+          sg.arc(Math.random() * 128, Math.random() * 128, 0.5 + Math.random() * 1.1, 0, 6.283); sg.fill();
+        }
+        for (let i = 0; i < 90; i++) {
+          sg.strokeStyle = 'rgba(80,80,80,.28)'; sg.lineWidth = .8; sg.beginPath();
+          const x = Math.random() * 128, y = Math.random() * 128;
+          sg.moveTo(x, y); sg.quadraticCurveTo(x + (Math.random() - .5) * 14, y + (Math.random() - .5) * 14, x + (Math.random() - .5) * 22, y + (Math.random() - .5) * 22); sg.stroke();
+        }
+        // 3. Fur "shells": layers of soft dots that make real, fuzzy hair on the silhouette
+        const shells = [];
+        for (let s = 0; s < 4; s++) {
+          const c = mk(256, 256), g = c.getContext('2d');
+          for (let n = 0; n < 5200; n++) {
+            const x = Math.random() * 256, y = Math.random() * 256, r = 1.1 + Math.random() * 1.6;
+            const gr = g.createRadialGradient(x, y, 0, x, y, r);
+            gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+            g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+          }
+          shells.push(wrap(new T.CanvasTexture(c), 5, 3, false));
+        }
+        cache = {
+          furMap: wrap(new T.CanvasTexture(fc), 3, 3, true),
+          furBump: wrap(new T.CanvasTexture(fc), 3, 3, false),
+          skinBump: wrap(new T.CanvasTexture(sc), 3, 3, false),
+          shells: shells
+        };
+        return cache;
+      };
+    })();
+
     // Full third-person avatar used for other players in the room (and the shop mirror).
+    // Floppy ears, eyes that pop out and a huge stretchy mouth when talking, fuzzy fur,
+    // legs + tail, walking / jumping / tree-climbing animation. Lions get a mane and fangs.
     AFRAME.registerComponent('remote-monkey', {
       schema: {
         color: { type: 'color', default: '#956044' },
         hat: { default: '' },
         scarf: { default: '' },
-        lion: { default: false }
+        lion: { default: false },
+        demo: { default: false }      // the shop mirror chats on its own so you can see the face animation
       },
       init: function () {
-        const T = AFRAME.THREE, root = this.el.object3D;
-        this.clock = 0; this.nextBlink = 1.5 + Math.random() * 2.5; this.blinkLeft = 0;
-        this.audioAnalyser = null; this.audioData = null;
-        this.cos = {};
-        this.fur = new T.MeshLambertMaterial({ color: this.data.color, flatShading: true });
-        this.darkFur = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
-        this.skin = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
-        this.eyeWhite = new T.MeshLambertMaterial({ color: '#fff4df' });
-        this.pupilMat = new T.MeshBasicMaterial({ color: '#17110e' });
-        this.mouthMat = new T.MeshLambertMaterial({ color: '#25130f' });
-        // A distinct golden lion mane and nose for the current tagger.
-        this.lionGroup = new T.Group(); root.add(this.lionGroup);
-        this.lionMane = new T.Mesh(new T.SphereGeometry(.405, 16, 12), new T.MeshLambertMaterial({ color: '#c87524', flatShading: true }));
-        this.lionMane.position.set(0, 1.79, .015); this.lionMane.scale.set(1.12, 1.08, .82); this.lionGroup.add(this.lionMane);
-        for (let i = 0; i < 12; i++) {
-          const a = i * Math.PI * 2 / 12;
-          const tuft = new T.Mesh(new T.ConeGeometry(.105, .22, 7), this.lionMane.material);
-          tuft.position.set(Math.cos(a) * .34, 1.79 + Math.sin(a) * .32, .015); tuft.rotation.z = -a; this.lionGroup.add(tuft);
-        }
-        this.lionNose = new T.Mesh(new T.SphereGeometry(.055, 10, 8), new T.MeshLambertMaterial({ color: '#3a2119' }));
-        this.lionNose.position.set(0, 1.705, -.39); this.lionGroup.add(this.lionNose);
-        this.lionGroup.visible = false;
-        const add = (geo, mat, pos, scale, parent = root) => {
-          const m = new T.Mesh(geo, mat); m.position.set(...pos); if (scale) m.scale.set(...scale); parent.add(m); return m;
+        const T = AFRAME.THREE, root = this.el.object3D, tx = window.JungleTex();
+        this.clock = Math.random() * 10; this.nextBlink = 1.5 + Math.random() * 2.5; this.blinkLeft = 0;
+        this.audioAnalyser = null; this.audioData = null; this.cos = {};
+        // movement tracking (drives the animation)
+        this.hasTarget = false; this.tp = new T.Vector3(); this.tr = 0;
+        this.prev = new T.Vector3().copy(root.position); this.vx = 0; this.vy = 0; this.vz = 0; this.vyPrev = 0; this.ayF = 0;
+        this.speedS = 0; this.phase = 0; this.airBlend = 0; this.climbBlend = 0; this.climbing = null;
+        this.talk = 0; this.earAng = [0.25, 0.25]; this.earVel = [0, 0]; this.earX = [0, 0]; this.earXV = [0, 0];
+        this.lookX = 0; this.lookY = 0; this.nextLook = 1;
+
+        const S = (c, rough, extra) => new T.MeshStandardMaterial(Object.assign({ color: c, roughness: rough, metalness: 0 }, extra || {}));
+        this.fur = S(this.data.color, .96, { map: tx.furMap, bumpMap: tx.furBump, bumpScale: 1.6 });
+        this.skin = S('#c9a287', .6, { bumpMap: tx.skinBump, bumpScale: 1.1 });
+        this.handSkin = S('#4a3228', .66, { bumpMap: tx.skinBump, bumpScale: 1.1 });
+        this.earIn = S('#c98d7c', .55, { bumpMap: tx.skinBump, bumpScale: .8 });
+        this.eyeWhite = S('#fbf3e6', .12);
+        this.iris = S('#6b3b17', .25);
+        this.pupilMat = new T.MeshBasicMaterial({ color: '#0b0807' });
+        this.glintMat = new T.MeshBasicMaterial({ color: '#ffffff' });
+        this.mouthMat = new T.MeshLambertMaterial({ color: '#2a0709' });
+        this.tongueMat = new T.MeshLambertMaterial({ color: '#d9687a' });
+        this.toothMat = new T.MeshLambertMaterial({ color: '#fff6e4' });
+        this.darkMat = S('#1c110c', .5);
+        this.maneMat = S('#9b5a1c', .95, { map: tx.furMap, bumpMap: tx.furBump, bumpScale: 1.8 });
+
+        const add = (geo, mat, pos, scale, parent) => {
+          const m = new T.Mesh(geo, mat); m.position.set(pos[0], pos[1], pos[2]); if (scale) m.scale.set(scale[0], scale[1], scale[2]); (parent || root).add(m); return m;
         };
-        const sphere = (r, mat, pos, scale, parent = root) => add(new T.SphereGeometry(r, 12, 9), mat, pos, scale, parent);
-        this.body = sphere(.34, this.fur, [0, 1.02, 0], [.78, 1.12, .62]);
-        this.belly = sphere(.25, this.fur, [0, 1.02, -.13], [.9, 1.1, .45]);
-        this.head = sphere(.29, this.fur, [0, 1.78, -.015], [1.05, .96, .9]);
-        sphere(.105, this.fur, [-.285, 1.79, 0], [1, .95, .7]); sphere(.105, this.fur, [.285, 1.79, 0], [1, .95, .7]);
-        this.muzzle = sphere(.145, this.skin, [0, 1.69, -.245], [1.15, .72, .62]);
-        this.mouth = sphere(.055, this.mouthMat, [0, 1.625, -.365], [.95, .15, .25]);
-        this.eyes = [];
-        [-1, 1].forEach(side => {
-          sphere(.063, this.eyeWhite, [side * .105, 1.825, -.245], [.82, 1.05, .48]);
-          sphere(.027, this.pupilMat, [side * .105, 1.825, -.282], [.85, 1, .5]);
-          const lid = sphere(.067, this.fur, [side * .105, 1.84, -.29], [.9, .02, .4]); this.eyes.push(lid);
+        const sphere = (r, mat, pos, scale, parent, w, h) => add(new T.SphereGeometry(r, w || 16, h || 12), mat, pos, scale, parent);
+        // Fuzzy fur layers around a mesh
+        this.shells = [];
+        const fuzz = (mesh) => {
+          for (let i = 0; i < 4; i++) {
+            const mat = new T.MeshLambertMaterial({ color: this.data.color, map: tx.shells[i], alphaTest: .32 + i * .14 });
+            const sh = new T.Mesh(mesh.geometry, mat);
+            sh.position.copy(mesh.position); sh.scale.copy(mesh.scale).multiplyScalar(1 + .03 * (i + 1));
+            mesh.parent.add(sh); this.shells.push(sh);
+          }
+        };
+
+        /* ---- torso (everything hangs from here so it can lean and bob) ---- */
+        const OY = this.OY = .72;
+        const torso = this.torso = new T.Group(); torso.position.set(0, OY, 0); root.add(torso);
+        this.body = sphere(.34, this.fur, [0, .30, 0], [.78, 1.12, .62], torso, 26, 18); fuzz(this.body);
+        sphere(.25, this.fur, [0, .30, -.13], [.9, 1.1, .45], torso, 18, 12);
+        sphere(.16, this.fur, [0, -.10, .015], [.9, .7, .75], torso);
+
+        /* ---- head ---- */
+        const head = this.headG = new T.Group(); head.position.set(0, 1.06, -.015); torso.add(head);
+        this.headMesh = sphere(.29, this.fur, [0, 0, 0], [1.05, .96, .9], head, 28, 20); fuzz(this.headMesh);
+        this.brow = sphere(.13, this.fur, [0, .085, -.2], [1.5, .28, .55], head, 14, 10);
+        this.muzzle = sphere(.145, this.skin, [0, -.09, -.23], [1.15, .72, .62], head, 20, 14);
+        this.monkeyNose = new T.Group(); head.add(this.monkeyNose);
+        [-1, 1].forEach(s => sphere(.014, this.darkMat, [s * .026, -.062, -.312], [1, 1.2, .6], this.monkeyNose, 8, 6));
+
+        // Ears: hinged at the side of the head so they can flop
+        this.ears = [];
+        [-1, 1].forEach((side, i) => {
+          const piv = new T.Group(); piv.position.set(side * .27, .03, .02); head.add(piv);
+          sphere(.115, this.fur, [side * .085, 0, 0], [1, 1, .34], piv, 18, 12);
+          sphere(.082, this.earIn, [side * .09, 0, -.025], [.95, .95, .25], piv, 14, 10);
+          this.ears.push({ piv: piv, side: side, i: i });
         });
+
+        // Eyes (can pop right out of the head)
+        this.eyeG = [];
+        [-1, 1].forEach(side => {
+          const g = new T.Group(); g.position.set(side * .105, .045, -.225); head.add(g);
+          sphere(.063, this.eyeWhite, [0, 0, 0], [.85, 1, .62], g, 16, 12);
+          const iris = sphere(.04, this.iris, [0, 0, -.026], [.85, 1, .45], g, 12, 10);
+          const pupil = sphere(.022, this.pupilMat, [0, 0, -.04], [.9, 1, .4], g, 10, 8);
+          const glint = sphere(.008, this.glintMat, [.012, .014, -.046], [1, 1, .5], g, 6, 5);
+          this.eyeG.push({ g: g, iris: iris, pupil: pupil, glint: glint, side: side });
+        });
+
+        // Mouth: a dark cavity that stretches long and wide, with tongue, teeth and a dropping chin
+        const mouthG = this.mouthG = new T.Group(); mouthG.position.set(0, -.155, -.35); head.add(mouthG);
+        this.mouth = sphere(.055, this.mouthMat, [0, 0, 0], [.95, .15, .25], mouthG, 16, 12);
+        this.tongue = sphere(.045, this.tongueMat, [0, 0, -.02], [1, .5, 1.6], mouthG, 12, 8);
+        this.chin = sphere(.1, this.skin, [0, -.05, .15], [1.1, .6, .9], mouthG, 14, 10);
+        this.teeth = [];
+        for (let i = 0; i < 7; i++) this.teeth.push(add(new T.BoxGeometry(.02, .026, .012), this.toothMat, [0, 0, -.01], null, mouthG));
+        this.fangs = [];
+        [-1, 1].forEach(s => { const f = add(new T.ConeGeometry(.018, .07, 8), this.toothMat, [s * .05, 0, -.01], null, mouthG); f.rotation.x = Math.PI; this.fangs.push(f); });
+
+        // Lion extras: big mane (two rings of tufts), nose
+        const lg = this.lionGroup = new T.Group(); head.add(lg);
+        const mane = this.lionMane = new T.Mesh(new T.SphereGeometry(.405, 22, 16), this.maneMat);
+        mane.position.set(0, .01, .09); mane.scale.set(1.12, 1.08, .7); lg.add(mane);
+        for (let ring = 0; ring < 2; ring++) {
+          const n = ring ? 12 : 16;
+          for (let i = 0; i < n; i++) {
+            const a = (i + ring * .5) * Math.PI * 2 / n, rad = ring ? .33 : .41;
+            const tuft = new T.Mesh(new T.ConeGeometry(.1 - ring * .015, .24 - ring * .03, 7), this.maneMat);
+            tuft.position.set(Math.cos(a) * rad * 1.1, .01 + Math.sin(a) * rad, .09 - ring * .05);
+            tuft.rotation.z = a - Math.PI / 2; lg.add(tuft);
+          }
+        }
+        sphere(.2, this.maneMat, [0, -.17, .06], [1.25, .8, .8], lg, 14, 10);
+        this.lionNose = sphere(.055, S('#3a2119', .4), [0, -.075, -.375], [1.1, .8, .9], lg, 10, 8);
+        lg.visible = false;
+
+        /* ---- arms ---- */
         this.arms = [];
         [-1, 1].forEach(side => {
-          const pivot = new T.Group(); pivot.position.set(side * .27, 1.38, 0); root.add(pivot);
-          const upper = add(new T.CylinderGeometry(.075, .105, .48, 10), this.fur, [0, -.24, 0], [1, 1, 1], pivot); upper.rotation.z = side * -.13;
-          const elbow = sphere(.083, this.fur, [side * -.025, -.48, 0], [1, 1, 1], pivot);
-          const fore = add(new T.CylinderGeometry(.055, .08, .43, 10), this.fur, [side * -.035, -.69, -.015], [1, 1, 1], pivot); fore.rotation.z = side * .06;
-          const hand = sphere(.105, this.fur, [side * -.04, -.94, -.045], [1.15, .75, 1.1], pivot);
-          for (let j = 0; j < 3; j++) sphere(.028, this.skin, [side * -.04 + (j - 1) * .045, -1.015, -.105], [.8, .8, 1.5], pivot);
-          this.arms.push({ pivot, side });
+          const pivot = new T.Group(); pivot.position.set(side * .27, .66, 0); torso.add(pivot);
+          add(new T.CylinderGeometry(.075, .105, .48, 12), this.fur, [0, -.24, 0], null, pivot);
+          const elbow = new T.Group(); elbow.position.set(0, -.48, 0); pivot.add(elbow);
+          sphere(.083, this.fur, [0, 0, 0], null, elbow);
+          add(new T.CylinderGeometry(.055, .08, .43, 12), this.fur, [0, -.21, 0], null, elbow);
+          sphere(.105, this.fur, [0, -.46, -.03], [1.15, .75, 1.1], elbow);
+          for (let j = 0; j < 3; j++) sphere(.028, this.handSkin, [(j - 1) * .045, -.53, -.09], [.8, .8, 1.5], elbow, 8, 6);
+          this.arms.push({ pivot: pivot, elbow: elbow, side: side });
         });
-        sphere(.16, this.fur, [0, .62, .015], [.9, .7, .75]);
+
+        /* ---- legs ---- */
+        this.legs = [];
+        [-1, 1].forEach(side => {
+          const hip = new T.Group(); hip.position.set(side * .13, -.06, 0); torso.add(hip);
+          add(new T.CylinderGeometry(.06, .085, .34, 12), this.fur, [0, -.17, 0], null, hip);
+          const knee = new T.Group(); knee.position.set(0, -.34, 0); hip.add(knee);
+          sphere(.062, this.fur, [0, 0, 0], null, knee);
+          add(new T.CylinderGeometry(.045, .06, .3, 12), this.fur, [0, -.15, 0], null, knee);
+          sphere(.075, this.handSkin, [0, -.31, -.035], [1.05, .6, 1.5], knee);
+          this.legs.push({ hip: hip, knee: knee, side: side });
+        });
+
+        /* ---- tail (swishes along) ---- */
+        const tail = new T.Group(); tail.position.set(0, -.08, .17); torso.add(tail);
+        this.tailSegs = []; let par = tail; const N = 9;
+        for (let i = 0; i < N; i++) {
+          const seg = new T.Group(); if (i) seg.position.set(0, 0, .11); par.add(seg);
+          const geo = new T.CylinderGeometry(.042 * (1 - (i + 1) / N * .5), .042 * (1 - i / N * .5), .12, 8, 1);
+          geo.rotateX(Math.PI / 2); geo.translate(0, 0, .055);
+          seg.add(new T.Mesh(geo, this.fur)); this.tailSegs.push(seg); par = seg;
+        }
+        this.tailTuft = sphere(.07, this.maneMat, [0, 0, .15], [.8, .8, 1.7], par, 10, 8); this.tailTuft.visible = false;
+
         this.applyLook();
       },
       setAudioStream: function (stream) {
@@ -2177,28 +2444,150 @@
           this.audioSource = source; this.audioAnalyser = analyser; this.audioData = new Uint8Array(analyser.frequencyBinCount);
         } catch (e) { console.warn('Remote mouth animation unavailable', e); }
       },
+      // Called by the network code for every position packet. The avatar glides to it.
+      setTarget: function (x, y, z, r, climb) {
+        const o = this.el.object3D;
+        this.climbing = climb || null;
+        if (!this.hasTarget || o.position.distanceToSquared(this.tp.set(x, y, z)) > 64) {
+          o.position.set(x, y, z); o.rotation.y = r; this.prev.copy(o.position); this.hasTarget = true;
+        }
+        this.tp.set(x, y, z); this.tr = r;
+      },
       tick: function (time, dt) {
-        const d = Math.min((dt || 16) / 1000, .05); this.clock += d;
-        this.arms.forEach(a => { a.pivot.rotation.x = Math.sin(this.clock * 3.1 + a.side) * .19; a.pivot.rotation.z = a.side * (.08 + Math.sin(this.clock * 2.2 + a.side) * .08); });
-        if (this.blinkLeft > 0) { this.blinkLeft -= d; const v = this.blinkLeft > .10 ? .08 : Math.max(.08, this.blinkLeft / .10); this.eyes.forEach(e => e.scale.y = .02 * v); }
-        else { this.eyes.forEach(e => e.scale.y = .02); this.nextBlink -= d; if (this.nextBlink <= 0) { this.blinkLeft = .18; this.nextBlink = 2.1 + Math.random() * 3.8; } }
+        const T = AFRAME.THREE, d = Math.min((dt || 16) / 1000, .05); if (d <= 0) return;
+        this.clock += d; const clk = this.clock, root = this.el.object3D, p = root.position;
+
+        /* ---- glide to the network position, face the tree when climbing ---- */
+        if (this.hasTarget) {
+          const k = 1 - Math.exp(-16 * d);
+          p.x += (this.tp.x - p.x) * k; p.y += (this.tp.y - p.y) * k; p.z += (this.tp.z - p.z) * k;
+          let want = this.tr;
+          if (this.climbing) want = Math.atan2(-(this.climbing[0] - p.x), -(this.climbing[1] - p.z));
+          const dr = ((want - root.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          root.rotation.y += dr * Math.min(1, 10 * d);
+        }
+        // speed from how far we actually moved
+        const kv = Math.min(1, 12 * d);
+        this.vx += ((p.x - this.prev.x) / d - this.vx) * kv; this.vy += ((p.y - this.prev.y) / d - this.vy) * kv; this.vz += ((p.z - this.prev.z) / d - this.vz) * kv;
+        this.prev.copy(p);
+        const hs = Math.hypot(this.vx, this.vz), vy = this.vy;
+        this.speedS += (hs - this.speedS) * Math.min(1, 10 * d);
+        const ay = Math.max(-90, Math.min(90, (vy - this.vyPrev) / d)); this.vyPrev = vy;
+        this.ayF += (ay - this.ayF) * Math.min(1, 30 * d);
+        const climbing = !!this.climbing;
+        this.climbBlend += ((climbing ? 1 : 0) - this.climbBlend) * Math.min(1, 9 * d);
+        this.airBlend += (((!climbing && Math.abs(vy) > 1.3) ? 1 : 0) - this.airBlend) * Math.min(1, 12 * d);
+        const cb = this.climbBlend, ab = this.airBlend;
+        this.phase += (Math.min(hs, 6) * 3.7 + (climbing ? Math.min(Math.abs(vy), 3) * 6 : 0)) * d;
+        const walk = Math.max(0, Math.min(1, this.speedS / 2.5)) * (1 - ab) * (1 - cb);
+
+        /* ---- how loudly is this player talking? ---- */
         let level = 0;
-        if (this.audioAnalyser && this.audioData) { this.audioAnalyser.getByteFrequencyData(this.audioData); let sum = 0; for (let i = 2; i < 18; i++) sum += this.audioData[i]; level = Math.min(1, (sum / 16) / 95); }
-        this.mouth.scale.y = .12 + level * .9;
-        this.head.rotation.y = Math.sin(this.clock * .75) * .045;
+        if (this.audioAnalyser && this.audioData) {
+          this.audioAnalyser.getByteFrequencyData(this.audioData);
+          let sum = 0; for (let i = 2; i < 18; i++) sum += this.audioData[i];
+          level = Math.min(1, ((sum / 16) / 95) * 1.35); if (level < .08) level = 0;
+        }
+        if (this.data.demo) { const m = clk % 9; level = m < 4.5 ? Math.max(0, .45 + .55 * Math.sin(clk * 13) * Math.sin(clk * 5.3 + 1)) : 0; }
+        this.talk += (level - this.talk) * Math.min(1, (level > this.talk ? 30 : 10) * d);
+        const L = this.talk, lion = !!this.data.lion;
+
+        /* ---- eyes: pop out when talking, blink otherwise ---- */
+        let blinkY = 1;
+        if (this.blinkLeft > 0) { this.blinkLeft -= d; blinkY = Math.max(.08, Math.abs(this.blinkLeft - .09) / .09); }
+        else { this.nextBlink -= d; if (this.nextBlink <= 0 && L < .25) { this.blinkLeft = .18; this.nextBlink = 2.1 + Math.random() * 3.8; } }
+        this.nextLook -= d; if (this.nextLook <= 0) { this.lookX = (Math.random() - .5) * .02; this.lookY = (Math.random() - .5) * .014; this.nextLook = .8 + Math.random() * 2.2; }
+        const es = 1 + L * .85;
+        this.eyeG.forEach(e => {
+          e.g.scale.set(es, es * blinkY, 1 + L * 2.6);
+          e.g.position.z = -.225 - L * .075; e.g.position.y = .045 + L * .012;
+          const lx = this.lookX + e.side * -L * .004;
+          e.iris.position.x = lx; e.pupil.position.x = lx; e.glint.position.x = lx + .012;
+          e.iris.position.y = this.lookY; e.pupil.position.y = this.lookY; e.glint.position.y = this.lookY + .014;
+          e.pupil.scale.set(.9 * (1 + L * .5), 1 * (1 + L * .5), .4);
+        });
+        this.brow.position.y = .085 + L * .035;
+
+        /* ---- mouth: REALLY long and big when talking ---- */
+        const sy = .15 + L * 4.1, sx = .95 * (1 + L * 2.1), sz = .25 + L * 2.6, halfH = .055 * sy;
+        this.mouth.scale.set(sx, sy, sz); this.mouth.position.set(0, -halfH + .008, -L * .03);
+        this.mouthG.position.z = -.35 - L * .05;
+        this.chin.position.y = -.05 - (halfH - .0083) * 1.9; this.chin.position.z = .15 - L * .05;
+        this.tongue.visible = L > .12;
+        this.tongue.position.y = -halfH * 1.35; this.tongue.scale.set(1 + L * .9, .5 + L * 1.3, 1.6 + L * 1.6);
+        const wide = .055 * sx * .72;
+        this.teeth.forEach((t, i) => { t.visible = L > .1; t.position.set((i - 3) / 3 * wide, .004 - .013 - (lion ? 0 : 0), -.01); });
+        this.fangs.forEach((f, i) => { f.visible = lion && L > .08; f.position.set((i ? 1 : -1) * wide * .85, -.03 - L * .02, -.01); f.scale.set(1, .8 + L * .9, 1); });
+
+        /* ---- ears: spring physics. Jump / land and they FLOP ---- */
+        const restDroop = lion ? .12 : .28;
+        const K = lion ? 90 : 62, C = lion ? 7 : 4.2, G = lion ? .02 : .052;
+        for (let i = 0; i < 2; i++) {
+          const ear = this.ears[i];
+          // droop angle (positive = hangs down)
+          let a = this.earAng[i], w = this.earVel[i];
+          const accel = -K * (a - restDroop) - C * w + G * this.ayF + Math.sin(clk * 1.3 + i * 2) * .25
+            + this.speedS * Math.sin(this.phase * 2 + i) * .12 + L * Math.sin(clk * 17 + i) * 2.4;
+          w += accel * d; a += w * d;
+          if (a > 1.55) { a = 1.55; w *= -.3; } if (a < -1.1) { a = -1.1; w *= -.3; }
+          this.earAng[i] = a; this.earVel[i] = w;
+          // forward/back flap from running speed
+          let ax = this.earX[i], wx = this.earXV[i];
+          wx += (-50 * ax - 3.5 * wx + this.speedS * .6 * (i ? 1 : -1) * Math.sin(this.phase + i) + this.ayF * .012) * d; ax += wx * d;
+          ax = Math.max(-.8, Math.min(.8, ax)); this.earX[i] = ax; this.earXV[i] = wx;
+          ear.piv.rotation.z = -ear.side * a; ear.piv.rotation.x = ax;
+        }
+
+        /* ---- body, legs, arms, tail ---- */
+        const sw = Math.sin(this.phase);
+        this.torso.position.y = this.OY + Math.abs(sw) * .035 * walk + Math.sin(clk * 2.2) * .004 - ab * .03;
+        this.torso.rotation.x = -(.06 + walk * .1) * (1 - cb) - cb * .12;
+        this.headG.rotation.y = Math.sin(clk * .75) * .1 * (1 - L);
+        this.headG.rotation.x = -L * .28 + Math.sin(clk * 11) * .05 * L - cb * .55 + ab * -.1;
+        this.legs.forEach(l => {
+          const ph = this.phase + (l.side > 0 ? 0 : Math.PI);
+          let hipX = Math.sin(ph) * .75 * walk, knee = -(.12 + Math.max(0, Math.cos(ph)) * .75) * walk;
+          hipX = hipX * (1 - ab) + .55 * ab; knee = knee * (1 - ab) - .9 * ab;
+          const cph = this.phase + (l.side > 0 ? 0 : Math.PI);
+          hipX = hipX * (1 - cb) + (.9 + Math.sin(cph) * .45) * cb; knee = knee * (1 - cb) + (-1.05 - Math.max(0, Math.cos(cph)) * .4) * cb;
+          l.hip.rotation.x = hipX; l.knee.rotation.x = knee;
+        });
+        this.arms.forEach(a => {
+          const ph = this.phase + (a.side > 0 ? Math.PI : 0);
+          let ax = Math.sin(ph) * .75 * walk + Math.sin(clk * 1.7 + a.side) * .06;
+          let az = a.side * (.1 + Math.sin(clk * 2.2 + a.side) * .05 + walk * .1);
+          let el = .12 + walk * .35 * Math.max(0, Math.sin(ph + 1));
+          ax -= L * (.5 + Math.sin(clk * 9 + a.side * 2) * .25); el += L * .5;            // talking with the hands
+          ax = ax * (1 - ab) + (2.5 + Math.sin(clk * 14 + a.side) * .3) * ab; az = az * (1 - ab) + a.side * .5 * ab; el *= (1 - ab);
+          const cph = this.phase + (a.side > 0 ? 0 : Math.PI);
+          ax = ax * (1 - cb) + (2.7 + Math.sin(cph) * .45) * cb; az = az * (1 - cb) + a.side * .12 * cb; el = el * (1 - cb) + (.3 + Math.max(0, Math.cos(cph)) * .5) * cb;
+          a.pivot.rotation.x = ax; a.pivot.rotation.z = az; a.elbow.rotation.x = el;
+        });
+        for (let i = 0; i < this.tailSegs.length; i++) {
+          this.tailSegs[i].rotation.x = -(.16 + cb * .12) + Math.sin(clk * 1.6 - i * .5) * .1 * (1 + this.speedS * .4);
+          this.tailSegs[i].rotation.y = Math.sin(clk * 1.1 - i * .55) * .1 * (1 + walk);
+        }
       },
       setCosmetic: function (slot, id, y) {
         const cur = this.cos[slot];
         if (cur && cur.id === id) return;
-        if (cur) this.el.object3D.remove(cur.obj);
+        if (cur) this.torso.remove(cur.obj);
         this.cos[slot] = null;
         if (!id || !window.makeCosmetic) return;
         const obj = window.makeCosmetic(id); if (!obj) return;
-        obj.position.set(0, y, -0.015); this.el.object3D.add(obj); this.cos[slot] = { id: id, obj: obj };
+        obj.position.set(0, y - this.OY, -0.015); this.torso.add(obj); this.cos[slot] = { id: id, obj: obj };
       },
       applyLook: function () {
-        if (this.fur) this.fur.color.set(this.data.lion ? '#c98a45' : this.data.color);
-        if (this.lionGroup) this.lionGroup.visible = !!this.data.lion;
+        if (!this.fur) return;
+        const T = AFRAME.THREE, lion = !!this.data.lion;
+        const col = new T.Color(lion ? '#d6a04a' : this.data.color);
+        this.fur.color.copy(col);
+        this.shells.forEach((s, i) => s.material.color.copy(col).multiplyScalar(.78 + (i % 4) * .09));
+        this.skin.color.copy(lion ? new T.Color('#e8c99a') : col.clone().lerp(new T.Color('#e0b9a0'), .55));
+        this.handSkin.color.copy(col.clone().multiplyScalar(.45));
+        this.earIn.color.copy(lion ? new T.Color('#caa07a') : new T.Color('#c98d7c'));
+        this.lionGroup.visible = lion; this.monkeyNose.visible = !lion; this.tailTuft.visible = lion;
+        this.ears.forEach(e => { e.piv.scale.setScalar(lion ? .72 : 1); e.piv.position.y = lion ? .17 : .03; });
         this.setCosmetic('hat', this.data.hat, 1.93);
         this.setCosmetic('scarf', this.data.scarf, 1.5);
       },
@@ -2463,14 +2852,16 @@
           const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
           const hat = cosFor('hat', data.h), scarf = cosFor('scarf', data.s);
           positions.set(pid, data.p.slice());
+          const cl = (Array.isArray(data.cl) && data.cl.length === 2 && data.cl.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) ? [data.cl[0], data.cl[1]] : null;
           const avatar = makeRemote(pid);
-          avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
-          avatar.object3D.rotation.y = Number(data.r) || 0;
+          const mk = avatar.components && avatar.components['remote-monkey'];
+          if (mk && mk.setTarget) mk.setTarget(data.p[0], data.p[1], data.p[2], Number(data.r) || 0, cl);
+          else { avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]); avatar.object3D.rotation.y = Number(data.r) || 0; }
           if (name && avatar._name !== name) { avatar._name = name; drawTag(avatar, name); }
           else if (!avatar._name) { avatar._name = 'PLAYER'; drawTag(avatar, 'PLAYER'); }
           applyLook(avatar, { color: hex || undefined, hat: hat, scarf: scarf, lion: state.mode === 'TAG' && pid === lionId });
           if (state.hosting) {          // the host passes everyone's movement on to the other players
-            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf };
+            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf, cl: cl || 0 };
             connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } });
           }
         });
@@ -2482,7 +2873,7 @@
         syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
           const p = rig.object3D.position, r = rig.object3D.rotation.y, P = window.JungleProfile;
-          const packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf };
+          const cj = window.JungleClimbing, packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf, cl: cj ? [Math.round(cj.x * 100) / 100, Math.round(cj.z * 100) / 100] : 0 };
           if (state.hosting && peer) positions.set(peer.id, packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
         }, 100);
