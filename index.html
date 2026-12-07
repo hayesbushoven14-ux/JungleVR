@@ -3369,6 +3369,7 @@
       const toggle = document.getElementById('soundToggle');
       let ctx = null, master = null, musicBus = null, musicOn = true, started = false;
       let musicNodes = [];
+      let caveBus = null, caveDelayIn = null, inCave = false, lastCaveCheck = 0, rigObj = null;
       function ensureAudio() {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return false;
@@ -3380,6 +3381,13 @@
           comp.threshold.value = -16; comp.knee.value = 8; comp.ratio.value = 5;
           comp.attack.value = 0.004; comp.release.value = 0.16;
           musicBus.connect(comp); comp.connect(master);
+          // Separate bus for the cave music + a dotted-eighth echo so bells ring through the cavern
+          caveBus = ctx.createGain(); caveBus.gain.value = 0.0001; caveBus.connect(comp);
+          caveDelayIn = ctx.createGain();
+          const dl = ctx.createDelay(1.5), fb = ctx.createGain(), lp = ctx.createBiquadFilter();
+          dl.delayTime.value = 60 / CAVE_BPM * 0.75; fb.gain.value = 0.42;
+          lp.type = 'lowpass'; lp.frequency.value = 2400;
+          caveDelayIn.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(caveBus);
         }
         if (ctx.state === 'suspended') ctx.resume();
         return true;
@@ -3552,23 +3560,37 @@
       }
       function sequencer() {
         if (!started || !ctx) return;
-        const bpm = window.JungleLionMe ? 140 : 128;
+        if (ctx.currentTime - lastCaveCheck > 0.15) {       // are we inside the Crystal Cavern?
+          lastCaveCheck = ctx.currentTime;
+          const c = detectCave();
+          if (c !== inCave) switchMode(c);
+        }
+        const bpm = inCave ? CAVE_BPM : (window.JungleLionMe ? 140 : 128);
         const stepDur = 60 / bpm / 4;
         if (nextTime < ctx.currentTime - 0.25) nextTime = ctx.currentTime + 0.05;   // catch up after a stall
         while (nextTime < ctx.currentTime + 0.18) {
-          scheduleStep(nextTime, step, stepDur);
-          nextTime += stepDur;
-          step++;
-          if (step >= 16) { step = 0; advanceBar(); }
+          if (inCave) {
+            const jb = musicBus; musicBus = caveBus;     // route every cave note to the cave bus
+            try { scheduleCaveStep(nextTime, cStep, stepDur); } finally { musicBus = jb; }
+            nextTime += stepDur;
+            cStep++;
+            if (cStep >= 16) { cStep = 0; advanceCaveBar(); }
+          } else {
+            scheduleStep(nextTime, step, stepDur);
+            nextTime += stepDur;
+            step++;
+            if (step >= 16) { step = 0; advanceBar(); }
+          }
         }
       }
       function startMusic() {
         if (!ensureAudio() || started || !musicOn) return;
         started = true;
         step = 0; barNum = 0; songPos = 0; barInSec = 0; keyLoop = 0; melody = [];
+        cStep = 0; cBar = 0; cPos = 0; cBarInSec = 0; cKeyLoop = 0; cMelody = [];
+        inCave = detectCave(); lastCaveCheck = ctx.currentTime;
         nextTime = ctx.currentTime + 0.08;
-        musicBus.gain.cancelScheduledValues(ctx.currentTime);
-        musicBus.gain.setValueAtTime(0.55, ctx.currentTime);
+        applyBusLevels(false);
         seqTimer = window.setInterval(sequencer, 25);
         sequencer();
       }
@@ -3579,7 +3601,157 @@
           musicBus.gain.cancelScheduledValues(ctx.currentTime);
           musicBus.gain.setValueAtTime(musicBus.gain.value, ctx.currentTime);
           musicBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
+          caveBus.gain.cancelScheduledValues(ctx.currentTime);
+          caveBus.gain.setValueAtTime(Math.max(0.0001, caveBus.gain.value), ctx.currentTime);
+          caveBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
         }
+      }
+
+      /* ---------- CAVE WAVE: music inside the Crystal Cavern ----------
+         110 BPM (slower and calmer than the jungle) but still packed with beats:
+         bouncy syncopated kick, claps, congas, shaker, offbeat hats, round sub bass,
+         glassy crystal-bell arps with echo, a soft pad and a bell hook. Crossfades
+         in when you enter the cavern and back out when you leave. */
+      const CAVE_BPM = 110;
+      const CAVE_SECTIONS = {
+        cintro: { kick: 1, rim: 0, conga: 0, shaker: 1, hat: 0, bass: 0, arp: 1, pluck: 0, lead: 0, pad: 1, drip: 1 },
+        groove: { kick: 2, rim: 1, conga: 1, shaker: 2, hat: 1, bass: 1, arp: 1, pluck: 0, lead: 0, pad: 1, drip: 1 },
+        bloom:  { kick: 2, rim: 1, conga: 2, shaker: 2, hat: 1, bass: 1, arp: 1, pluck: 1, lead: 1, pad: 1, drip: 0, crash: 1 },
+        bloom2: { kick: 2, rim: 1, conga: 2, shaker: 2, hat: 2, bass: 1, arp: 1, pluck: 1, lead: 2, pad: 1, drip: 0, crash: 1 },
+        lift:   { kick: 1, rim: 0, conga: 1, shaker: 1, hat: 0, bass: 0, arp: 1, pluck: 0, lead: 0, pad: 1, drip: 1 }
+      };
+      const CAVE_SONG = ['cintro', 'groove', 'bloom', 'bloom2', 'lift', 'groove', 'bloom', 'bloom2'];
+      const CAVE_PROG = [{ r: 0, m: 1 }, { r: -4, m: 0 }, { r: 3, m: 0 }, { r: -2, m: 0 }];   // Dm Bb F C
+      const CAVE_KEYS = [0, 2, 5, 3];
+      const CAVE_BASS = [[0, 0, 3], [3, 0, 1], [6, 7, 2], [10, 0, 2], [12, 12, 1], [14, 7, 1]];
+      const CAVE_ARP = [0, 1, 2, 3, 2, 1, 2, 3];
+      let cStep = 0, cBar = 0, cPos = 0, cBarInSec = 0, cKeyLoop = 0, cMelody = [];
+
+      function cvoice(t, freq, dur, type, vol, cutoff, attack, wet) {
+        const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        o.type = type; o.frequency.setValueAtTime(freq, t);
+        f.type = 'lowpass'; f.frequency.setValueAtTime(cutoff, t);
+        f.frequency.exponentialRampToValueAtTime(Math.max(300, cutoff * 0.4), t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + (attack || 0.006));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(f); f.connect(g); g.connect(musicBus);
+        if (wet && caveDelayIn) { const w = ctx.createGain(); w.gain.value = wet; g.connect(w); w.connect(caveDelayIn); }
+        o.start(t); o.stop(t + dur + 0.03);
+      }
+      function cbell(t, midi, dur, vol, wet) {          // glassy crystal bell: pure tone + inharmonic shimmer
+        const fr = mtof(midi);
+        cvoice(t, fr, dur, 'sine', vol, 5200, 0.004, wet);
+        cvoice(t, fr * 2.756, dur * 0.5, 'sine', vol * 0.22, 6000, 0.003, wet);
+      }
+      function ckick(t, vol) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(135, t); o.frequency.exponentialRampToValueAtTime(46, t + 0.12);
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+        o.connect(g); g.connect(musicBus); o.start(t); o.stop(t + 0.31);
+        noiseHit(t, 0.015, 'highpass', 2500, 0.12 * vol);
+      }
+      function cconga(t, f, vol) {
+        const o = ctx.createOscillator(), o2 = ctx.createOscillator(), g = ctx.createGain(), g2 = ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(f * 1.35, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.05);
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
+        o2.type = 'triangle'; o2.frequency.setValueAtTime(f * 2.1, t);
+        g2.gain.setValueAtTime(vol * 0.25, t); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+        o.connect(g); g.connect(musicBus); o2.connect(g2); g2.connect(musicBus);
+        o.start(t); o.stop(t + 0.2); o2.start(t); o2.stop(t + 0.08);
+        noiseHit(t, 0.012, 'bandpass', 2200, vol * 0.2, 1);
+      }
+      function cbass(t, midi, dur) {
+        const fr = mtof(midi), o = ctx.createOscillator(), sub = ctx.createOscillator();
+        const f = ctx.createBiquadFilter(), g = ctx.createGain();
+        o.type = 'triangle'; o.frequency.value = fr; sub.type = 'sine'; sub.frequency.value = fr;
+        f.type = 'lowpass'; f.Q.value = 2; f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(260, t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.55, t + 0.01);
+        g.gain.setValueAtTime(0.5, t + dur * 0.65); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(f); f.connect(g); sub.connect(g); g.connect(musicBus);
+        o.start(t); sub.start(t); o.stop(t + dur + 0.03); sub.stop(t + dur + 0.03);
+      }
+      function makeCaveMelody(density) {
+        const rhythm = [0, 3, 6, 8, 10, 14], out = [];
+        rhythm.forEach(function (st) {
+          if (Math.random() < density) out.push([st, PENT[Math.floor(Math.random() * PENT.length)]]);
+        });
+        return out;
+      }
+      function scheduleCaveStep(t, st, stepDur) {
+        const sec = CAVE_SECTIONS[CAVE_SONG[cPos]], chord = CAVE_PROG[cBar % 4];
+        const base = 38 + CAVE_KEYS[cKeyLoop % CAVE_KEYS.length];
+        const root = base + chord.r, third = chord.m ? 3 : 4;
+
+        if (st === 0 && cBarInSec === 0) {
+          if (sec.crash) noiseHit(t, 1.0, 'highpass', 6000, 0.14);
+          if (sec.lead) cMelody = makeCaveMelody(sec.lead === 2 ? 0.95 : 0.75);
+        }
+        // Drums
+        if (sec.kick === 2) { if (st === 0 || st === 6 || st === 8 || st === 11) ckick(t, st === 0 ? 1 : 0.8); }
+        else if (sec.kick === 1 && (st === 0 || st === 8)) ckick(t, 1);
+        if (sec.rim && (st === 4 || st === 12)) clap(t, 0.3);
+        if (sec.conga) {
+          const hi = sec.conga === 2 ? [2, 5, 10, 14, 15] : [2, 10, 15];
+          const lo = sec.conga === 2 ? [3, 7, 9, 13] : [7, 13];
+          if (hi.indexOf(st) >= 0) cconga(t, 330, 0.22);
+          if (lo.indexOf(st) >= 0) cconga(t, 210, 0.26);
+        }
+        if (sec.shaker === 1 && st % 2 === 1) noiseHit(t, 0.035, 'highpass', 6500, 0.05);
+        if (sec.shaker === 2) noiseHit(t, 0.035, 'highpass', 6500, st % 4 === 2 ? 0.08 : (st % 2 ? 0.04 : 0.06));
+        if (sec.hat && st % 4 === 2) noiseHit(t, 0.09, 'highpass', 8000, 0.1);
+        if (sec.hat === 2 && st === 15) noiseHit(t, 0.14, 'highpass', 8000, 0.08);
+        // Round sub bass
+        if (sec.bass) CAVE_BASS.forEach(function (p) { if (p[0] === st) cbass(t, root + p[1], stepDur * p[2] * 0.95); });
+        // Crystal-bell arp
+        if (sec.arp && st % 2 === 0) {
+          const tones = [0, third, 7, 12], idx = CAVE_ARP[(st / 2) % 8];
+          const oct = (cBar % 2 === 1 && st >= 8) ? 12 : 0;
+          cbell(t, root + 36 + tones[idx] + oct, stepDur * 3, 0.07, 0.35);
+        }
+        // Soft offbeat plucks
+        if (sec.pluck && (st === 3 || st === 6 || st === 11 || st === 14)) {
+          [0, third, 7].forEach(function (iv) { cvoice(t, mtof(root + 24 + iv), stepDur * 1.6, 'triangle', 0.055, 2400, 0.004, 0.2); });
+        }
+        // Bell hook
+        if (sec.lead) cMelody.forEach(function (n) {
+          if (n[0] === st) cvoice(t, mtof(base + 36 + n[1]), stepDur * 2.4, 'triangle', 0.09, 3500, 0.006, 0.4);
+        });
+        // Warm pad
+        if (sec.pad && st === 0) {
+          [0, third, 7].forEach(function (iv) { cvoice(t, mtof(root + 24 + iv), stepDur * 15, 'triangle', 0.06, 1400, 0.3, 0.25); });
+        }
+        // Water drips
+        if (sec.drip && st % 2 === 1 && Math.random() < 0.12) {
+          cbell(t, base + 60 + PENT[Math.floor(Math.random() * PENT.length)], stepDur * 4, 0.05, 0.6);
+        }
+      }
+      function advanceCaveBar() {
+        cBar++; cBarInSec++;
+        if (cBarInSec >= BARS_PER_SECTION) {
+          cBarInSec = 0; cPos++;
+          if (cPos >= CAVE_SONG.length) { cPos = 0; cKeyLoop++; }
+        }
+      }
+      function detectCave() {
+        if (!window.JungleCave) return false;
+        if (!rigObj) { const el = document.getElementById('rig'); rigObj = el && el.object3D; }
+        if (!rigObj) return false;
+        return window.JungleCave.at(rigObj.position.x, rigObj.position.z);
+      }
+      // Crossfade between the jungle bus and the cave bus
+      function applyBusLevels(smooth) {
+        const now = ctx.currentTime;
+        [[musicBus, inCave ? 0.0001 : 0.55], [caveBus, inCave ? 0.6 : 0.0001]].forEach(function (p) {
+          const gn = p[0].gain;
+          gn.cancelScheduledValues(now); gn.setValueAtTime(Math.max(0.0001, gn.value), now);
+          if (smooth) gn.setTargetAtTime(p[1], now, 0.18); else gn.setValueAtTime(p[1], now);
+        });
+      }
+      function switchMode(c) {
+        inCave = c; step = 0; cStep = 0;
+        if (c) { cPos = 0; cBar = 0; cBarInSec = 0; cMelody = []; }
+        nextTime = ctx.currentTime + 0.08;      // new music starts on beat one right away
+        applyBusLevels(true);
       }
       /* ---------- Footstep foley: every surface has its own synthesized sound ---------- */
       function pannerOut(pan) {
