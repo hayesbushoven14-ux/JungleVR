@@ -295,28 +295,6 @@
       const n = Math.sin(x * 0.11) * Math.cos(z * 0.13) * 2.0 + Math.sin(x * 0.23 + z * 0.17) * 1.0;
       return Math.max(0, t * (2.5 + n * 1.5 + (d - 16) * 0.06));
     }
-    // Treehouse walls are thin boxes turned about Y. boxPenetration() says whether a circle
-    // (a hand or the body) overlaps one, and which way / how far to push it out.
-    const _pen = { x: 0, z: 0, d: 0 };
-    function boxPenetration(w, px, pz, r) {
-      const dx = px - w.x, dz = pz - w.z;
-      const u = dx * w.c - dz * w.s, v = dx * w.s + dz * w.c;
-      const ou = u - Math.max(-w.hl, Math.min(w.hl, u));
-      const ov = v - Math.max(-w.ht, Math.min(w.ht, v));
-      const d = Math.sqrt(ou * ou + ov * ov);
-      if (d >= r) return false;
-      let nu, nv, depth;
-      if (d > 1e-6) { nu = ou / d; nv = ov / d; depth = r - d; }
-      else {                                      // centre is inside the box: leave by the nearest face
-        const du = w.hl - Math.abs(u), dv = w.ht - Math.abs(v);
-        if (dv <= du) { nu = 0; nv = v >= 0 ? 1 : -1; depth = dv + r; }
-        else { nu = u >= 0 ? 1 : -1; nv = 0; depth = du + r; }
-      }
-      _pen.x = nu * w.c + nv * w.s; _pen.z = -nu * w.s + nv * w.c; _pen.d = depth;
-      return true;
-    }
-    const WALL_Y1 = 9.45;                         // top of the treehouse walls (deck surface is 6.25)
-    function angDiff(a) { a = (a + Math.PI) % (Math.PI * 2); if (a < 0) a += Math.PI * 2; return a - Math.PI; }
 
     /* ------------------------------------------------------------------
        jungle-world: sky, ground, trees, rocks, bushes, flowers, clouds,
@@ -417,7 +395,7 @@
               sx: s, sy: s * 0.65, sz: s, ry: rng() * 6.28, c: pick(leafCols)
             });
           }
-          placed.push({ x: x, z: z, r: big ? 7 : 1.5, tr: r, th: h + 0.3, ty: y - 0.3 });
+          placed.push({ x: x, z: z, r: big ? 7 : 1.5 });
         }
 
         // Lobby tree (the treehouse goes on this one)
@@ -453,9 +431,8 @@
         makeInstanced(trunkGeo, flatMat(), trunks);
         // Simple low-cost trunk colliders for player-body movement. The hollow
         // central lobby tree is deliberately excluded so it cannot block the lobby.
-        // Trunk colliders match the drawn trunks (same radius, base height and top height).
         this.treeObstacles = placed.filter(p => Math.hypot(p.x - LOBBY.x, p.z - LOBBY.z) > 10)
-          .map(p => ({ x: p.x, z: p.z, r: p.tr * 0.9, y0: p.ty, y1: p.ty + p.th }));
+          .map(p => ({ x: p.x, z: p.z, r: Math.max(0.42, p.r * 0.42) }));
         makeInstanced(new T.IcosahedronGeometry(1, 1), flatMat(), canopies);
 
         /* ---------- Rocks, bushes, flowers ---------- */
@@ -491,7 +468,6 @@
         }));
 
         /* ---------- Treehouse lobby + computer station ---------- */
-        const staticFrom = root.children.length;
         const wood = new T.MeshLambertMaterial({ color: 0xb5793d, flatShading: true });
         const darkWood = new T.MeshLambertMaterial({ color: 0x684326, flatShading: true });
         const roofMat = new T.MeshLambertMaterial({ color: 0xd9533b, flatShading: true });
@@ -541,12 +517,10 @@
         /* ---------- Walls, side rooms (shop + hangout) and bridges ---------- */
         const wallMat = new T.MeshLambertMaterial({ color: 0xc9a06a, flatShading: true });
         const shopRoof = new T.MeshLambertMaterial({ color: 0x4d5fc7, flatShading: true });
-        const wallColliders = this.wallColliders = [];
         // One wall piece: solid bottom, a window gap, solid top and two corner posts.
         function wallSeg(cx, cz, ang, len) {
           const g = new T.Group();
           g.position.set(cx, PY + 0.25, cz); g.rotation.y = ang;
-          wallColliders.push({ x: cx, z: cz, c: Math.cos(ang), s: Math.sin(ang), hl: len / 2 + 0.1, ht: 0.15 });
           const part = (w, h, d, m, x, y) => {
             const b = new T.Mesh(new T.BoxGeometry(w, h, d), m); b.position.set(x, y, 0); g.add(b);
           };
@@ -622,38 +596,6 @@
         }
         const table = new T.Mesh(new T.CylinderGeometry(0.7, 0.7, 0.55, 10), darkWood);
         table.position.set(14, PY + 0.52, LOBBY.z); root.add(table);
-
-        // The treehouse is hundreds of little boxes. Merge them so there is one draw call per
-        // material instead of one per box (this is a big frame-rate win on Quest).
-        (function mergeByMaterial(parent, from) {
-          parent.updateWorldMatrix(true, true);
-          const inv = new T.Matrix4().copy(parent.matrixWorld).invert(), m4 = new T.Matrix4();
-          const items = parent.children.slice(from), groups = new Map();
-          items.forEach(function (obj) {
-            obj.traverse(function (o) {
-              if (!o.isMesh || o.isInstancedMesh || Array.isArray(o.material)) return;
-              if (!groups.has(o.material)) groups.set(o.material, []);
-              groups.get(o.material).push(o);
-            });
-          });
-          groups.forEach(function (list, mat) {
-            if (list.length < 2) return;
-            const pos = [], nor = [];
-            list.forEach(function (o) {
-              const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
-              g.applyMatrix4(m4.multiplyMatrices(inv, o.matrixWorld));
-              const pa = g.attributes.position.array, na = g.attributes.normal.array;
-              for (let i = 0; i < pa.length; i++) { pos.push(pa[i]); nor.push(na[i]); }
-              g.dispose();
-            });
-            const geo = new T.BufferGeometry();
-            geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-            geo.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
-            parent.add(new T.Mesh(geo, mat));
-            list.forEach(function (o) { o.parent.remove(o); o.geometry.dispose(); });
-          });
-          items.forEach(function (obj) { if (obj.isGroup && obj.children.length === 0) parent.remove(obj); });
-        })(root, staticFrom);
 
         /* ---------- Clouds ---------- */
         const clouds = [];
@@ -808,7 +750,6 @@
         this.direction = new T.Vector3();
         this.mid = new T.Vector3();
         this.elbow = new T.Vector3();
-        this.shoulderPos = new T.Vector3();
         this.arms = [];
 
         this.fur = new T.MeshLambertMaterial({
@@ -858,7 +799,7 @@
           this.shoulderOffset
             .set(arm.side * 0.24, -0.34, 0.10)
             .applyQuaternion(this.yawQuat);
-          const shoulder = this.shoulderPos.copy(this.headLocal).add(this.shoulderOffset);
+          const shoulder = this.headLocal.clone().add(this.shoulderOffset);
 
           // A slightly bent elbow gives the arm a more muscular, animal-like silhouette.
           this.elbow.copy(shoulder).lerp(this.localHand, 0.54);
@@ -892,8 +833,7 @@
       schema: {
         pushStrength: { default: 1.25 },
         maxSpeed: { default: 10.5 },
-        handRadius: { default: 0.11 },   // a hand only counts as touching when it is this close to a surface (metres)
-        bodyRadius: { default: 0.28 },   // how fat the head/body is for bumping into trees and walls
+        handReach: { default: 0.75 },
         jumpSpeed: { default: 4.8 }
       },
 
@@ -901,18 +841,19 @@
         const T = AFRAME.THREE;
         this.velocity = new T.Vector3();
         this.previousHands = { left: null, right: null };
-        this.hs = { left: { ok: false, planted: false, dy: 0 }, right: { ok: false, planted: false, dy: 0 } };
-        this.handNow = new T.Vector3();
-        this.handDelta = new T.Vector3();
-        this.headPos = new T.Vector3();
         this.jumpCooldown = 0;
         this.started = false;
         this.lastInteractionAt = 0;
         this.leftHand = this.el.querySelector('#leftHand');
         this.rightHand = this.el.querySelector('#rightHand');
-        this.headEl = this.el.querySelector('#head');
         this.welcomePrompt = document.querySelector('#welcomePrompt');
-        this.worldComponent = null;
+        const worldEntity = document.querySelector('[jungle-world]');
+        this.worldComponent = worldEntity && worldEntity.components['jungle-world'];
+        this.raycaster = new T.Raycaster();
+        this.raycaster.near = 0;
+        this.raycaster.far = Math.min(this.data.handReach + 0.08, 0.62);
+        this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
+        this.collisionFrame = 0;
         const self = this;
         // Pulling a trigger starts the game. (The computer keys are pressed by
         // TOUCHING them with your hands - see the gt-computer component.)
@@ -922,15 +863,6 @@
             if (!self.started) self.startGame();
           });
         });
-      },
-
-      // The world component may finish loading after this one, so look it up when needed.
-      getWorld: function () {
-        if (!this.worldComponent) {
-          const e = document.querySelector('[jungle-world]');
-          this.worldComponent = e && e.components['jungle-world'];
-        }
-        return this.worldComponent || null;
       },
 
       floorHeightAt: function (x, z) {
@@ -952,92 +884,26 @@
         if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
       },
 
-      // Is a hand at world point p touching something solid? The hand is a small ball
-      // (handRadius), so it must really be at the surface - not hovering near it.
-      handTouchesWorld: function (p) {
-        const HR = this.data.handRadius;
-        // Ground / deck. A hand under the treehouse touches the real ground, not the deck above it.
-        const floorY = (onDeckAt(p.x, p.z) && p.y > 5.6) ? 6.25 : heightAt(p.x, p.z);
-        if (p.y <= floorY + HR) return true;
-        const world = this.getWorld();
-        if (!world) return false;
-        // Tree trunks
-        const trees = world.treeObstacles || [];
-        for (let i = 0; i < trees.length; i++) {
-          const t = trees[i], dx = p.x - t.x, dz = p.z - t.z, rr = t.r + HR;
-          if (dx > rr || dx < -rr || dz > rr || dz < -rr) continue;
-          if (dx * dx + dz * dz < rr * rr && p.y > t.y0 - HR && p.y < t.y1) return true;
-        }
-        // Treehouse walls
-        if (p.y > 6.25 - HR && p.y < WALL_Y1 + HR) {
-          const walls = world.wallColliders || [];
-          for (let i = 0; i < walls.length; i++) if (boxPenetration(walls[i], p.x, p.z, HR)) return true;
+      handTouchesWorld: function (handWorld) {
+        const T = AFRAME.THREE;
+        // Cast short rays around the controller. Ignore the player's own rig
+        // so the hand cannot collide with itself.
+        for (let i = 0; i < this.rayDirections.length; i++) {
+          this.raycaster.set(handWorld, this.rayDirections[i]);
+          const colliders = this.worldComponent ? this.worldComponent.collisionMeshes : [];
+          if (!colliders.length) continue;
+          const hits = this.raycaster.intersectObjects(colliders, false);
+          for (let j = 0; j < hits.length; j++) {
+            let node = hits[j].object;
+            let belongsToPlayer = false;
+            while (node) {
+              if (node === this.el.object3D) { belongsToPlayer = true; break; }
+              node = node.parent;
+            }
+            if (!belongsToPlayer && hits[j].distance <= this.data.handReach) return true;
+          }
         }
         return false;
-      },
-
-      readHand: function (hand, name, dt) {
-        hand.object3D.updateWorldMatrix(true, false);
-        const now = this.handNow;
-        hand.object3D.getWorldPosition(now);
-        const previous = this.previousHands[name];
-        if (!previous) { this.previousHands[name] = now.clone(); return; }
-        const delta = this.handDelta.copy(now).sub(previous);
-        previous.copy(now);
-        const dl = delta.length();
-        // Ignore tracking reacquisition jumps.
-        if (dl > 0.30) return;
-        const st = this.hs[name];
-        st.ok = true; st.dy = delta.y;
-
-        const touching = this.handTouchesWorld(now);
-        st.planted = touching;
-        if (touching && dl > 0.018 && window.JungleAudio) {
-          const t = performance.now();
-          if (!this.lastSurfaceSound || t - this.lastSurfaceSound > 230) {
-            this.lastSurfaceSound = t;
-            const rigPos = this.el.object3D.position;
-            const onDeck = onDeckAt(rigPos.x, rigPos.z) && rigPos.y > 5.3;
-            window.JungleAudio.playSurface(onDeck ? 'wood' : 'grass', Math.min(1, dl * 5));
-          }
-        }
-
-        // A planted hand acts like a temporary anchor: moving it pushes
-        // the player's body in the opposite direction. Ignore tiny tracking noise.
-        if (touching && dl > 0.002) this.velocity.addScaledVector(delta, -this.data.pushStrength / dt);
-      },
-
-      // Keep the head/body out of tree trunks and treehouse walls (works on the head so
-      // leaning into a wall in room-scale stops too). Only X/Z is resolved.
-      collideBody: function (rig) {
-        const world = this.getWorld();
-        if (!world || !this.headEl) return;
-        this.headEl.object3D.getWorldPosition(this.headPos);
-        const R = this.data.bodyRadius, hy = this.headPos.y, v = this.velocity;
-        let hx = this.headPos.x, hz = this.headPos.z;
-
-        const trees = world.treeObstacles || [];
-        for (let i = 0; i < trees.length; i++) {
-          const t = trees[i], dx = hx - t.x, dz = hz - t.z, min = t.r + R;
-          if (dx > min || dx < -min || dz > min || dz < -min) continue;
-          const d2 = dx * dx + dz * dz;
-          if (d2 >= min * min || d2 < 1e-6 || hy < t.y0 - 0.5 || hy > t.y1) continue;
-          const d = Math.sqrt(d2), nx = dx / d, nz = dz / d, push = min - d;
-          rig.position.x += nx * push; rig.position.z += nz * push; hx += nx * push; hz += nz * push;
-          const into = v.x * nx + v.z * nz;
-          if (into < 0) { v.x -= into * nx; v.z -= into * nz; }
-        }
-
-        if (rig.position.y > 5.8 && rig.position.y < WALL_Y1) {
-          const walls = world.wallColliders || [];
-          for (let i = 0; i < walls.length; i++) {
-            if (!boxPenetration(walls[i], hx, hz, R)) continue;
-            const nx = _pen.x, nz = _pen.z, push = _pen.d;
-            rig.position.x += nx * push; rig.position.z += nz * push; hx += nx * push; hz += nz * push;
-            const into = v.x * nx + v.z * nz;
-            if (into < 0) { v.x -= into * nx; v.z -= into * nz; }
-          }
-        }
       },
 
       tick: function (time, deltaMs) {
@@ -1045,17 +911,57 @@
         const dt = Math.min(deltaMs / 1000, 0.04);
         if (dt <= 0 || !this.started) return;
 
-        const rig = this.el.object3D, hs = this.hs;
-        hs.left.ok = hs.right.ok = false;
-        hs.left.planted = hs.right.planted = false;
+        const T = AFRAME.THREE;
+        const rig = this.el.object3D;
+        const handDeltas = {};
+        const handPlanted = {};
 
-        this.readHand(this.leftHand, 'left', dt);
-        this.readHand(this.rightHand, 'right', dt);
+        const readHand = (hand, name) => {
+          hand.object3D.updateWorldMatrix(true, false);
+          const worldNow = new T.Vector3();
+          hand.object3D.getWorldPosition(worldNow);
+          const previous = this.previousHands[name];
+          this.previousHands[name] = worldNow.clone();
+          if (!previous) return;
+
+          const delta = worldNow.clone().sub(previous);
+          // Ignore tracking reacquisition jumps.
+          if (delta.length() > 0.30) return;
+          handDeltas[name] = delta;
+
+          // Ground contact is checked directly as well as by raycasting.
+          // The larger tolerance makes floor pushes practical with Quest controllers.
+          const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
+          const touchingGround = worldNow.y <= floorY + 0.85;
+          const touchingSurface = (++this.collisionFrame % 3 === 0) ? this.handTouchesWorld(worldNow) : false;
+          const touching = touchingGround || touchingSurface;
+          handPlanted[name] = touching;
+          if (touching && delta.length() > 0.018 && window.JungleAudio) {
+            const now = performance.now();
+            if (!this.lastSurfaceSound || now - this.lastSurfaceSound > 230) {
+              this.lastSurfaceSound = now;
+              const rigPos = this.el.object3D.position;
+              const onDeck = onDeckAt(rigPos.x, rigPos.z) && rigPos.y > 5.3;
+              window.JungleAudio.playSurface(onDeck ? 'wood' : 'grass', Math.min(1, delta.length() * 5));
+            }
+          }
+
+          // A planted hand acts like a temporary anchor: moving it pushes
+          // the player's body in the opposite direction. Ignore tiny tracking noise.
+          if (touching && delta.length() > 0.002) {
+            const push = delta.clone().multiplyScalar(-this.data.pushStrength / dt);
+            this.velocity.add(push);
+          }
+        };
+
+        readHand(this.leftHand, 'left');
+        readHand(this.rightHand, 'right');
 
         // Two hands pushing down together gives a small jump boost.
         this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
-        if (this.jumpCooldown === 0 && hs.left.planted && hs.right.planted &&
-            hs.left.ok && hs.right.ok && hs.left.dy < -0.035 && hs.right.dy < -0.035) {
+        const ld = handDeltas.left, rd = handDeltas.right;
+        if (this.jumpCooldown === 0 && handPlanted.left && handPlanted.right &&
+            ld && rd && ld.y < -0.035 && rd.y < -0.035) {
           this.velocity.y = Math.max(this.velocity.y, this.data.jumpSpeed);
           this.jumpCooldown = 0.55;
         }
@@ -1065,7 +971,21 @@
         this.velocity.y -= 9.8 * dt;
         rig.position.addScaledVector(this.velocity, dt);
 
-        this.collideBody(rig);
+        // Keep the player capsule from passing through tree trunks. Resolve in
+        // X/Z only so arm-push movement remains smooth and responsive.
+        const obstacles = this.worldComponent && this.worldComponent.treeObstacles || [];
+        for (const tree of obstacles) {
+          const dx = rig.position.x - tree.x, dz = rig.position.z - tree.z;
+          const minDist = tree.r + 0.38;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < minDist * minDist && d2 > 0.0001) {
+            const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
+            rig.position.x = tree.x + nx * minDist;
+            rig.position.z = tree.z + nz * minDist;
+            const into = this.velocity.x * nx + this.velocity.z * nz;
+            if (into < 0) { this.velocity.x -= into * nx; this.velocity.z -= into * nz; }
+          }
+        }
 
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) {
@@ -1115,9 +1035,6 @@
       },
       turnBy: function (rad) {
         const rig = this.el.object3D, head = this.headEl && this.headEl.object3D;
-        // Turning moves the hands through the world; forget their last spot so it isn't read as a push.
-        const gm = this.el.components['gorilla-move'];
-        if (gm) { gm.previousHands.left = null; gm.previousHands.right = null; }
         const hx = head ? head.position.x : 0, hz = head ? head.position.z : 0;
         const a0 = rig.rotation.y, a1 = a0 + rad;
         // where your head is (sideways/forward of the rig origin) before and after the turn
@@ -1814,84 +1731,6 @@
     });
 
     // Full third-person avatar used for other players in the room (and the shop mirror).
-    // Shared avatar geometry, built once. All the fixed body parts are baked into two meshes
-    // (fur + details) so each remote player costs about a dozen draw calls instead of ~30.
-    const AVATAR = { ready: false };
-    function avatarShared() {
-      if (AVATAR.ready) return AVATAR;
-      const T = AFRAME.THREE;
-      const m4 = new T.Matrix4(), qq = new T.Quaternion(), pp = new T.Vector3(), ss = new T.Vector3(), col = new T.Color();
-      const ball = function (r, w, h) { return new T.SphereGeometry(r, w || 12, h || 9); };
-      function bake(parts) {
-        const pos = [], nor = [], cols = [];
-        parts.forEach(function (pt) {
-          const g = pt.geo.index ? pt.geo.toNonIndexed() : pt.geo.clone();
-          const sc = pt.scale || [1, 1, 1];
-          m4.compose(pp.set(pt.pos[0], pt.pos[1], pt.pos[2]), qq.identity(), ss.set(sc[0], sc[1], sc[2]));
-          g.applyMatrix4(m4);
-          const pa = g.attributes.position.array, na = g.attributes.normal.array;
-          col.set(pt.color || '#ffffff');
-          for (let i = 0; i < pa.length; i += 3) {
-            pos.push(pa[i], pa[i + 1], pa[i + 2]); nor.push(na[i], na[i + 1], na[i + 2]); cols.push(col.r, col.g, col.b);
-          }
-          g.dispose(); pt.geo.dispose();
-        });
-        const geo = new T.BufferGeometry();
-        geo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-        geo.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
-        geo.setAttribute('color', new T.Float32BufferAttribute(cols, 3));
-        return geo;
-      }
-      function solid(geo) {                       // plain white vertex colours, so the fur colour shows through
-        const n = geo.attributes.position.count, a = new Float32Array(n * 3).fill(1);
-        geo.setAttribute('color', new T.BufferAttribute(a, 3));
-        return geo;
-      }
-      // Fur-coloured body: torso, belly, head, ears, hips, shoulders.
-      AVATAR.furGeo = bake([
-        { geo: ball(.34), pos: [0, 1.02, 0], scale: [.78, 1.12, .62] },
-        { geo: ball(.25), pos: [0, 1.02, -.13], scale: [.9, 1.1, .45] },
-        { geo: ball(.29), pos: [0, 1.78, -.015], scale: [1.05, .96, .9] },
-        { geo: ball(.105, 10, 8), pos: [-.285, 1.79, 0], scale: [1, .95, .7] },
-        { geo: ball(.105, 10, 8), pos: [.285, 1.79, 0], scale: [1, .95, .7] },
-        { geo: ball(.16, 10, 8), pos: [0, .62, .015], scale: [.9, .7, .75] },
-        { geo: ball(.12, 10, 8), pos: [-.27, 1.38, 0] },
-        { geo: ball(.12, 10, 8), pos: [.27, 1.38, 0] }
-      ]);
-      // Fixed colours: muzzle, eye whites, pupils.
-      AVATAR.detailGeo = bake([
-        { geo: ball(.145), pos: [0, 1.69, -.245], scale: [1.15, .72, .62], color: '#38251e' },
-        { geo: ball(.063, 10, 8), pos: [-.105, 1.825, -.245], scale: [.82, 1.05, .48], color: '#fff4df' },
-        { geo: ball(.063, 10, 8), pos: [.105, 1.825, -.245], scale: [.82, 1.05, .48], color: '#fff4df' },
-        { geo: ball(.027, 8, 6), pos: [-.105, 1.825, -.282], scale: [.85, 1, .5], color: '#17110e' },
-        { geo: ball(.027, 8, 6), pos: [.105, 1.825, -.282], scale: [.85, 1, .5], color: '#17110e' }
-      ]);
-      AVATAR.detailMat = new T.MeshLambertMaterial({ color: 0xffffff, flatShading: true, vertexColors: true });
-      AVATAR.mouthMat = new T.MeshLambertMaterial({ color: '#25130f', flatShading: true });
-      AVATAR.mouthGeo = ball(.055, 10, 8);
-      AVATAR.lidGeo = solid(ball(.067, 10, 8));
-      AVATAR.upperGeo = solid(new T.CylinderGeometry(0.075, 0.115, 1, 8));
-      AVATAR.foreGeo = solid(new T.CylinderGeometry(0.055, 0.085, 1, 8));
-      AVATAR.elbowGeo = solid(ball(.085, 10, 8));
-      // Hand: broad palm with darker fingers pointing forward (-z).
-      AVATAR.handGeo = bake([
-        { geo: ball(.105, 10, 8), pos: [0, 0, 0], scale: [1.15, .75, 1.1] },
-        { geo: ball(.028, 8, 6), pos: [-.05, -.03, -.11], scale: [.8, .8, 1.5], color: '#9a9a9a' },
-        { geo: ball(.028, 8, 6), pos: [0, -.03, -.12], scale: [.8, .8, 1.5], color: '#9a9a9a' },
-        { geo: ball(.028, 8, 6), pos: [.05, -.03, -.11], scale: [.8, .8, 1.5], color: '#9a9a9a' }
-      ]);
-      AVATAR.ready = true;
-      return AVATAR;
-    }
-
-    /* ------------------------------------------------------------------
-       remote-monkey: the avatar for other players (and the shop mirror).
-       The model is built around the player's real HEAD: it sits where their head is,
-       turns where their head looks, and its hands are drawn at their real controllers.
-       The network code just writes the newest snapshot to entity._pose; this component
-       smooths it every frame so movement stays fluid even though packets arrive ~20x a second.
-       With no snapshot (the shop mirror) it stands still and idles.
-    ------------------------------------------------------------------ */
     AFRAME.registerComponent('remote-monkey', {
       schema: {
         color: { type: 'color', default: '#956044' },
@@ -1900,69 +1739,56 @@
         lion: { default: false }
       },
       init: function () {
-        const T = AFRAME.THREE, S = avatarShared(), root = this.el.object3D;
+        const T = AFRAME.THREE, root = this.el.object3D;
         this.clock = 0; this.nextBlink = 1.5 + Math.random() * 2.5; this.blinkLeft = 0;
         this.audioAnalyser = null; this.audioData = null;
         this.cos = {};
-        this.cur = null;
-        this._up = new T.Vector3(0, 1, 0);
-        this._dir = new T.Vector3();
-        this._cp = new T.Vector3();
-        this._tp = new T.Vector3();
-        this.fur = new T.MeshLambertMaterial({ color: this.data.color, flatShading: true, vertexColors: true });
-
-        // Everything that follows the head/body lives in the torso group.
-        this.torso = new T.Group(); root.add(this.torso);
-        this.torso.add(new T.Mesh(S.furGeo, this.fur));
-        this.torso.add(new T.Mesh(S.detailGeo, S.detailMat));
-        this.mouth = new T.Mesh(S.mouthGeo, S.mouthMat);
-        this.mouth.position.set(0, 1.625, -.365); this.mouth.scale.set(.95, .15, .25);
-        this.torso.add(this.mouth);
-        this.eyes = [];
-        [-1, 1].forEach(side => {
-          const lid = new T.Mesh(S.lidGeo, this.fur);
-          lid.position.set(side * .105, 1.84, -.29); lid.scale.set(.9, .02, .4);
-          this.torso.add(lid); this.eyes.push(lid);
-        });
-
+        this.fur = new T.MeshLambertMaterial({ color: this.data.color, flatShading: true });
+        this.darkFur = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
+        this.skin = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
+        this.eyeWhite = new T.MeshLambertMaterial({ color: '#fff4df' });
+        this.pupilMat = new T.MeshBasicMaterial({ color: '#17110e' });
+        this.mouthMat = new T.MeshLambertMaterial({ color: '#25130f' });
         // A distinct golden lion mane and nose for the current tagger.
-        this.lionGroup = new T.Group(); this.torso.add(this.lionGroup);
+        this.lionGroup = new T.Group(); root.add(this.lionGroup);
         this.lionMane = new T.Mesh(new T.SphereGeometry(.405, 16, 12), new T.MeshLambertMaterial({ color: '#c87524', flatShading: true }));
         this.lionMane.position.set(0, 1.79, .015); this.lionMane.scale.set(1.12, 1.08, .82); this.lionGroup.add(this.lionMane);
-        const tuftGeo = new T.ConeGeometry(.105, .22, 7);
         for (let i = 0; i < 12; i++) {
           const a = i * Math.PI * 2 / 12;
-          const tuft = new T.Mesh(tuftGeo, this.lionMane.material);
+          const tuft = new T.Mesh(new T.ConeGeometry(.105, .22, 7), this.lionMane.material);
           tuft.position.set(Math.cos(a) * .34, 1.79 + Math.sin(a) * .32, .015); tuft.rotation.z = -a; this.lionGroup.add(tuft);
         }
         this.lionNose = new T.Mesh(new T.SphereGeometry(.055, 10, 8), new T.MeshLambertMaterial({ color: '#3a2119' }));
         this.lionNose.position.set(0, 1.705, -.39); this.lionGroup.add(this.lionNose);
         this.lionGroup.visible = false;
-
-        // Arms are stretchy limbs from the shoulder to the real hand position (like your own arms).
-        this.limbs = [];
+        const add = (geo, mat, pos, scale, parent = root) => {
+          const m = new T.Mesh(geo, mat); m.position.set(...pos); if (scale) m.scale.set(...scale); parent.add(m); return m;
+        };
+        const sphere = (r, mat, pos, scale, parent = root) => add(new T.SphereGeometry(r, 12, 9), mat, pos, scale, parent);
+        this.body = sphere(.34, this.fur, [0, 1.02, 0], [.78, 1.12, .62]);
+        this.belly = sphere(.25, this.fur, [0, 1.02, -.13], [.9, 1.1, .45]);
+        this.head = sphere(.29, this.fur, [0, 1.78, -.015], [1.05, .96, .9]);
+        sphere(.105, this.fur, [-.285, 1.79, 0], [1, .95, .7]); sphere(.105, this.fur, [.285, 1.79, 0], [1, .95, .7]);
+        this.muzzle = sphere(.145, this.skin, [0, 1.69, -.245], [1.15, .72, .62]);
+        this.mouth = sphere(.055, this.mouthMat, [0, 1.625, -.365], [.95, .15, .25]);
+        this.eyes = [];
         [-1, 1].forEach(side => {
-          const l = { side: side,
-            upper: new T.Mesh(S.upperGeo, this.fur), fore: new T.Mesh(S.foreGeo, this.fur),
-            elbow: new T.Mesh(S.elbowGeo, this.fur), hand: new T.Mesh(S.handGeo, this.fur) };
-          [l.upper, l.fore, l.elbow, l.hand].forEach(m => { m.frustumCulled = false; root.add(m); });
-          this.limbs.push(l);
+          sphere(.063, this.eyeWhite, [side * .105, 1.825, -.245], [.82, 1.05, .48]);
+          sphere(.027, this.pupilMat, [side * .105, 1.825, -.282], [.85, 1, .5]);
+          const lid = sphere(.067, this.fur, [side * .105, 1.84, -.29], [.9, .02, .4]); this.eyes.push(lid);
         });
-
-        // Floating name tag (made by the network code), kept above the head.
-        this.tag = this.el._tagMesh || null;
-        if (this.tag) { this.tag.position.set(0, 2.35, 0); this.torso.add(this.tag); }
-
+        this.arms = [];
+        [-1, 1].forEach(side => {
+          const pivot = new T.Group(); pivot.position.set(side * .27, 1.38, 0); root.add(pivot);
+          const upper = add(new T.CylinderGeometry(.075, .105, .48, 10), this.fur, [0, -.24, 0], [1, 1, 1], pivot); upper.rotation.z = side * -.13;
+          const elbow = sphere(.083, this.fur, [side * -.025, -.48, 0], [1, 1, 1], pivot);
+          const fore = add(new T.CylinderGeometry(.055, .08, .43, 10), this.fur, [side * -.035, -.69, -.015], [1, 1, 1], pivot); fore.rotation.z = side * .06;
+          const hand = sphere(.105, this.fur, [side * -.04, -.94, -.045], [1.15, .75, 1.1], pivot);
+          for (let j = 0; j < 3; j++) sphere(.028, this.skin, [side * -.04 + (j - 1) * .045, -1.015, -.105], [.8, .8, 1.5], pivot);
+          this.arms.push({ pivot, side });
+        });
+        sphere(.16, this.fur, [0, .62, .015], [.9, .7, .75]);
         this.applyLook();
-      },
-      remove: function () {
-        const kill = (o) => { o.traverse(n => { if (n.material && n.material.dispose && n.material !== AVATAR.detailMat && n.material !== AVATAR.mouthMat) n.material.dispose(); }); };
-        if (this.fur) this.fur.dispose();
-        if (this.lionGroup) kill(this.lionGroup);
-        Object.keys(this.cos).forEach(k => { const c = this.cos[k]; if (c) { c.obj.traverse(n => { if (n.geometry) n.geometry.dispose(); }); kill(c.obj); } });
-        if (this.tag && this.tag.material) { this.tag.material.dispose(); this.tag.geometry.dispose(); }
-        try { if (this.audioSource) this.audioSource.disconnect(); } catch (e) {}
-        try { if (this.audioContext) this.audioContext.close(); } catch (e) {}
       },
       setAudioStream: function (stream) {
         try {
@@ -1973,93 +1799,24 @@
           this.audioSource = source; this.audioAnalyser = analyser; this.audioData = new Uint8Array(analyser.frequencyBinCount);
         } catch (e) { console.warn('Remote mouth animation unavailable', e); }
       },
-      // Stretch a unit-height cylinder so it runs from (sx,sy,sz) to (ex,ey,ez).
-      fit: function (mesh, sx, sy, sz, ex, ey, ez) {
-        const dx = ex - sx, dy = ey - sy, dz = ez - sz;
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz), inv = dist > 1e-5 ? 1 / dist : 0;
-        mesh.position.set((sx + ex) * .5, (sy + ey) * .5, (sz + ez) * .5);
-        if (inv) this._dir.set(dx * inv, dy * inv, dz * inv); else this._dir.set(0, -1, 0);
-        mesh.quaternion.setFromUnitVectors(this._up, this._dir);
-        mesh.scale.set(1, Math.max(.06, dist), 1);
-      },
-      armTo: function (a, shx, shy, shz, hx, hy, hz, cs, sn) {
-        // Elbow sits halfway, dropped a little and pushed out from the body.
-        const ex = (shx + hx) * .5 + a.side * .05 * cs, ey = (shy + hy) * .5 - .07, ez = (shz + hz) * .5 - a.side * .05 * sn;
-        this.fit(a.upper, shx, shy, shz, ex, ey, ez);
-        this.fit(a.fore, ex, ey, ez, hx, hy, hz);
-        a.elbow.position.set(ex, ey, ez);
-        a.hand.position.set(hx, hy, hz);
-      },
       tick: function (time, dt) {
         const d = Math.min((dt || 16) / 1000, .05); this.clock += d;
-        const root = this.el.object3D, P = this.el._pose;
-        let yaw = 0, tx = 0, ty = 0, tz = 0, c = null;
-
-        if (P) {
-          c = this.cur;
-          if (!c) c = this.cur = { x: P.rig[0], y: P.rig[1], z: P.rig[2], hx: P.head[0], hy: P.head[1], hz: P.head[2], yaw: P.yaw,
-                                   lx: 0, ly: 0, lz: 0, rx: 0, ry: 0, rz: 0, hasL: false, hasR: false };
-          // Aim a little ahead of the last packet (dead reckoning), then glide toward it.
-          const age = Math.min(0.08, Math.max(0, (performance.now() - P.at) / 1000));
-          const gx = P.rig[0] + P.vel[0] * age, gy = P.rig[1] + P.vel[1] * age, gz = P.rig[2] + P.vel[2] * age;
-          const ghx = P.head[0] + P.vel[0] * age, ghy = P.head[1] + P.vel[1] * age, ghz = P.head[2] + P.vel[2] * age;
-          if (Math.abs(gx - c.x) + Math.abs(gy - c.y) + Math.abs(gz - c.z) > 6) {       // teleport / respawn: jump there
-            c.x = gx; c.y = gy; c.z = gz; c.hx = ghx; c.hy = ghy; c.hz = ghz; c.yaw = P.yaw;
-          }
-          const k = 1 - Math.exp(-d * 18);
-          c.x += (gx - c.x) * k; c.y += (gy - c.y) * k; c.z += (gz - c.z) * k;
-          c.hx += (ghx - c.hx) * k; c.hy += (ghy - c.hy) * k; c.hz += (ghz - c.hz) * k;
-          c.yaw += angDiff(P.yaw - c.yaw) * k;
-          if (P.hl) {
-            if (!c.hasL) { c.lx = P.hl[0]; c.ly = P.hl[1]; c.lz = P.hl[2]; c.hasL = true; }
-            else { c.lx += (P.hl[0] - c.lx) * k; c.ly += (P.hl[1] - c.ly) * k; c.lz += (P.hl[2] - c.lz) * k; }
-          } else c.hasL = false;
-          if (P.hr) {
-            if (!c.hasR) { c.rx = P.hr[0]; c.ry = P.hr[1]; c.rz = P.hr[2]; c.hasR = true; }
-            else { c.rx += (P.hr[0] - c.rx) * k; c.ry += (P.hr[1] - c.ry) * k; c.rz += (P.hr[2] - c.rz) * k; }
-          } else c.hasR = false;
-          root.position.set(c.x, c.y, c.z);
-          yaw = c.yaw; tx = c.hx - c.x; ty = c.hy - c.y - 1.78; tz = c.hz - c.z;   // model head (y=1.78) sits on the real head
-        }
-
-        const cs = Math.cos(yaw), sn = Math.sin(yaw);
-        this.torso.position.set(tx, ty, tz); this.torso.rotation.y = yaw;
-        for (let i = 0; i < 2; i++) {
-          const a = this.limbs[i], side = a.side;
-          const shx = tx + side * .27 * cs, shy = ty + 1.38, shz = tz - side * .27 * sn;   // shoulder follows the torso
-          let hx, hy, hz;
-          if (c && (side < 0 ? c.hasL : c.hasR)) {                                           // real controller position
-            hx = (c.hx - c.x) + (side < 0 ? c.lx : c.rx);
-            hy = (c.hy - c.y) + (side < 0 ? c.ly : c.ry);
-            hz = (c.hz - c.z) + (side < 0 ? c.lz : c.rz);
-          } else {                                                                           // relaxed, gently swinging arms
-            const ix = side * (.25 + Math.sin(this.clock * 2.2 + side) * .04), iy = .46, iz = -.04 + Math.sin(this.clock * 3.1 + side) * .18;
-            hx = tx + ix * cs + iz * sn; hy = ty + iy; hz = tz - ix * sn + iz * cs;
-          }
-          this.armTo(a, shx, shy, shz, hx, hy, hz, cs, sn);
-          a.hand.rotation.y = yaw;
-        }
-
-        if (this.blinkLeft > 0) { this.blinkLeft -= d; const v = this.blinkLeft > .10 ? .08 : Math.max(.08, this.blinkLeft / .10); for (let i = 0; i < 2; i++) this.eyes[i].scale.y = .02 * v; }
-        else { for (let i = 0; i < 2; i++) this.eyes[i].scale.y = .02; this.nextBlink -= d; if (this.nextBlink <= 0) { this.blinkLeft = .18; this.nextBlink = 2.1 + Math.random() * 3.8; } }
+        this.arms.forEach(a => { a.pivot.rotation.x = Math.sin(this.clock * 3.1 + a.side) * .19; a.pivot.rotation.z = a.side * (.08 + Math.sin(this.clock * 2.2 + a.side) * .08); });
+        if (this.blinkLeft > 0) { this.blinkLeft -= d; const v = this.blinkLeft > .10 ? .08 : Math.max(.08, this.blinkLeft / .10); this.eyes.forEach(e => e.scale.y = .02 * v); }
+        else { this.eyes.forEach(e => e.scale.y = .02); this.nextBlink -= d; if (this.nextBlink <= 0) { this.blinkLeft = .18; this.nextBlink = 2.1 + Math.random() * 3.8; } }
         let level = 0;
         if (this.audioAnalyser && this.audioData) { this.audioAnalyser.getByteFrequencyData(this.audioData); let sum = 0; for (let i = 2; i < 18; i++) sum += this.audioData[i]; level = Math.min(1, (sum / 16) / 95); }
         this.mouth.scale.y = .12 + level * .9;
-
-        // Name tag always faces the viewer.
-        if (this.tag) {
-          const cam = this.el.sceneEl.camera;
-          if (cam) { cam.getWorldPosition(this._cp); this.tag.getWorldPosition(this._tp); this.tag.lookAt(this._cp.x, this._tp.y, this._cp.z); }
-        }
+        this.head.rotation.y = Math.sin(this.clock * .75) * .045;
       },
       setCosmetic: function (slot, id, y) {
         const cur = this.cos[slot];
         if (cur && cur.id === id) return;
-        if (cur) this.torso.remove(cur.obj);
+        if (cur) this.el.object3D.remove(cur.obj);
         this.cos[slot] = null;
         if (!id || !window.makeCosmetic) return;
         const obj = window.makeCosmetic(id); if (!obj) return;
-        obj.position.set(0, y, -0.015); this.torso.add(obj); this.cos[slot] = { id: id, obj: obj };
+        obj.position.set(0, y, -0.015); this.el.object3D.add(obj); this.cos[slot] = { id: id, obj: obj };
       },
       applyLook: function () {
         if (this.fur) this.fur.color.set(this.data.lion ? '#c98a45' : this.data.color);
@@ -2124,14 +1881,17 @@
         let entity = remotes.get(id); if (entity) return entity;
         const T = AFRAME.THREE;
         entity = document.createElement('a-entity');
+        entity.setAttribute('position', '0 0 0');
         entity.setAttribute('remote-monkey', '');
+        const tag = document.createElement('a-entity');
+        tag.setAttribute('position', '0 2.35 0'); tag.setAttribute('jvr-billboard', '');
         const c = document.createElement('canvas'); c.width = 512; c.height = 128;
         entity._tagCanvas = c; entity._tagTex = new T.CanvasTexture(c);
         if (T.SRGBColorSpace) entity._tagTex.colorSpace = T.SRGBColorSpace;
         const tagMesh = new T.Mesh(new T.PlaneGeometry(1.2, 0.3),
           new T.MeshBasicMaterial({ map: entity._tagTex, side: T.DoubleSide, toneMapped: false }));
-        entity._tagMesh = tagMesh;                 // the avatar component mounts it above the head and faces it at you
-        entity._name = ''; entity._look = {}; entity._seq = -1; entity._pose = null;
+        entity.appendChild(tag); tag.setObject3D('tag', tagMesh);
+        entity._name = ''; entity._look = {};
         scene.appendChild(entity); remotes.set(id, entity); return entity;
       }
       // Only touch the avatar when something actually changed.
@@ -2143,32 +1903,8 @@
         });
         if (any) entity.setAttribute('remote-monkey', diff);
       }
-      const vec3 = (a) => (Array.isArray(a) && a.length === 3 && a.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) ? a : null;
-      // Store the newest snapshot of a player. The avatar glides toward it every frame.
-      function setPose(avatar, rig, head, yaw, hl, hr, t) {
-        const prev = avatar._pose;
-        const hd = head || [rig[0], rig[1] + 1.6, rig[2]];
-        const rel = (w) => {                                   // hands are kept relative to the head
-          if (!w) return null;
-          let dx = w[0] - hd[0], dy = w[1] - hd[1], dz = w[2] - hd[2];
-          const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (len > 1.4) { const k = 1.4 / len; dx *= k; dy *= k; dz *= k; }    // arms only reach so far
-          return [dx, dy, dz];
-        };
-        let vel = [0, 0, 0];
-        if (prev && t !== undefined && prev.t !== undefined) {
-          const dts = (t - prev.t) / 1000;                     // sender's clock, so network jitter doesn't matter
-          if (dts > 0.005 && dts < 0.5) {
-            vel = [(rig[0] - prev.rig[0]) / dts, (rig[1] - prev.rig[1]) / dts, (rig[2] - prev.rig[2]) / dts];
-            const sp = Math.sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
-            if (sp > 14) { const k = 14 / sp; vel = [vel[0] * k, vel[1] * k, vel[2] * k]; }
-          }
-        }
-        avatar._pose = { rig: rig.slice(), head: hd.slice(), yaw: yaw, hl: rel(hl), hr: rel(hr), vel: vel, at: performance.now(), t: t };
-        if (!prev) avatar.object3D.position.set(rig[0], rig[1], rig[2]);   // appear in the right place on the very first packet
-      }
       function removeRemote(id) {
-        const entity = remotes.get(id); if (entity) { if (entity._tagTex) entity._tagTex.dispose(); entity.remove(); remotes.delete(id); }
+        const entity = remotes.get(id); if (entity) { entity.remove(); remotes.delete(id); }
         positions.delete(id);
         const audio = document.getElementById('voice-' + id.replace(/[^a-z0-9_-]/gi, '')); if (audio) audio.remove();
       }
@@ -2341,34 +2077,22 @@
           }
           if (data.type === 'left') { if (!state.hosting) { removeRemote(safeId(data.id)); status(); } return; }
           if (data.type === 'tag-hit') { hostHandleHit(conn, data.target); return; }
-          if (data.type !== 'pos' || !vec3(data.p)) return;
+          if (data.type !== 'pos' || !Array.isArray(data.p) || data.p.length !== 3) return;
+          if (!data.p.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) return;
           const pid = state.hosting ? conn.peer : (data.id ? safeId(data.id) : conn.peer);
           if (!pid || (peer && pid === peer.id)) return;
-          const avatar = makeRemote(pid);
-          // Packets can arrive out of order on the fast channel: drop anything older than what we have.
-          const seq = Number.isFinite(data.q) ? data.q : undefined;
-          if (seq !== undefined) { if (seq <= avatar._seq) return; avatar._seq = seq; }
+          const name = String(data.n || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+          const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
+          const hat = cosFor('hat', data.h), scarf = cosFor('scarf', data.s);
           positions.set(pid, data.p.slice());
-          const hp = vec3(data.hp), hl = vec3(data.hl), hr = vec3(data.hr);
-          const hy = Number.isFinite(data.hy) ? data.hy : (Number(data.r) || 0);
-          const t = Number.isFinite(data.t) ? data.t : undefined;
-          setPose(avatar, data.p, hp, hy, hl, hr, t);
-          // Name / colour / hat are only sent now and then; keep what we already know in between.
-          const hasProfile = data.n !== undefined;
-          let name = '', hex = '', hat = '', scarf = '';
-          if (hasProfile) {
-            name = String(data.n || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
-            hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
-            hat = cosFor('hat', data.h); scarf = cosFor('scarf', data.s);
-          }
+          const avatar = makeRemote(pid);
+          avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]);
+          avatar.object3D.rotation.y = Number(data.r) || 0;
           if (name && avatar._name !== name) { avatar._name = name; drawTag(avatar, name); }
           else if (!avatar._name) { avatar._name = 'PLAYER'; drawTag(avatar, 'PLAYER'); }
-          const look = { lion: state.mode === 'TAG' && pid === lionId };
-          if (hasProfile) { look.color = hex || undefined; look.hat = hat; look.scarf = scarf; }
-          applyLook(avatar, look);
+          applyLook(avatar, { color: hex || undefined, hat: hat, scarf: scarf, lion: state.mode === 'TAG' && pid === lionId });
           if (state.hosting) {          // the host passes everyone's movement on to the other players
-            const out = { type: 'pos', id: conn.peer, q: seq, t: t, p: data.p.slice(), r: Number(data.r) || 0, hp: hp || undefined, hy: hy, hl: hl || undefined, hr: hr || undefined };
-            if (hasProfile) { out.n = name; out.c = hex; out.h = hat; out.s = scarf; }
+            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf };
             connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } });
           }
         });
@@ -2376,39 +2100,14 @@
         conn.on('error', () => removeConnection(conn));
       }
       function beginSync() {
-        if (syncTimer) clearTimeout(syncTimer);
-        const T = AFRAME.THREE;
-        const vH = new T.Vector3(), vL = new T.Vector3(), vR = new T.Vector3(), vF = new T.Vector3(), qH = new T.Quaternion();
-        const headEl = rig.querySelector('#head'), leftEl = rig.querySelector('#leftHand'), rightEl = rig.querySelector('#rightHand');
-        const r3 = (v) => Math.round(v * 1000) / 1000;
-        const arr = (v) => [r3(v.x), r3(v.y), r3(v.z)];
-        let seq = 0, count = 0, lastSig = '', yaw = 0;
-        // 20 updates a second (fewer in big lobbies). Each one carries where your HEAD is and which way it
-        // faces, plus your real hand positions, so other players see you move and look the way you really do.
-        const send = () => {
-          syncTimer = setTimeout(send, connections.length > 4 ? 80 : 50);
+        if (syncTimer) clearInterval(syncTimer);
+        syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
-          const p = rig.object3D.position, P = window.JungleProfile;
-          const packet = { type: 'pos', q: ++seq, t: Math.round(performance.now()), p: arr(p), r: r3(rig.object3D.rotation.y) };
-          if (headEl) {
-            headEl.object3D.getWorldPosition(vH);
-            headEl.object3D.getWorldQuaternion(qH);
-            vF.set(0, 0, -1).applyQuaternion(qH);
-            if (vF.x * vF.x + vF.z * vF.z > 0.04) yaw = Math.atan2(-vF.x, -vF.z);    // keep the old heading when looking straight up/down
-            packet.hp = arr(vH); packet.hy = r3(yaw);
-          }
-          if (scene.is('vr-mode')) {                       // controllers only mean something in VR
-            if (leftEl) { leftEl.object3D.getWorldPosition(vL); packet.hl = arr(vL); }
-            if (rightEl) { rightEl.object3D.getWorldPosition(vR); packet.hr = arr(vR); }
-          }
-          const sig = P.name + '|' + P.hex + '|' + P.equipped.hat + '|' + P.equipped.scarf;
-          if (sig !== lastSig || count++ % 40 === 0) {     // name / colour / hats: when changed, and every ~2 s for late joiners
-            lastSig = sig; packet.n = P.name; packet.c = P.hex; packet.h = P.equipped.hat; packet.s = P.equipped.scarf;
-          }
+          const p = rig.object3D.position, r = rig.object3D.rotation.y, P = window.JungleProfile;
+          const packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf };
           if (state.hosting && peer) positions.set(peer.id, packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
-        };
-        send();
+        }, 100);
       }
 
       /* ---- rooms ---- */
@@ -2461,7 +2160,7 @@
         const me = peer = new Peer();
         me.on('open', () => {
           if (peer !== me) return;
-          const conn = peer.connect('jvr-' + room.toLowerCase(), { reliable: false });
+          const conn = peer.connect('jvr-' + room.toLowerCase(), { reliable: true });
           attach(conn);
           me.on('call', handleIncomingCall);
           joinTimer = setTimeout(() => { if (!conn.open && peer === me) status('COULD NOT JOIN - CHECK THE CODE AND TRY AGAIN'); }, 7000);
@@ -2481,7 +2180,7 @@
         if (joinTimer) clearTimeout(joinTimer); joinTimer = null;
         const old = peer; peer = null;                       // so late events from the old peer are ignored
         connections.forEach(c => { c._dead = true; try { c.close(); } catch (e) {} }); connections = [];
-        remotes.forEach(e => { if (e._tagTex) e._tagTex.dispose(); e.remove(); }); remotes.clear();
+        remotes.forEach(e => e.remove()); remotes.clear();
         if (old) { try { old.destroy(); } catch (e) {} }
         voiceCalls.forEach(call => { try { call.close(); } catch (e) {} }); voiceCalls.clear();
         document.querySelectorAll('audio[id^="voice-"]').forEach(a => a.remove());
