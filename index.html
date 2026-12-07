@@ -73,6 +73,7 @@
   </div>
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
+  <button id="soundToggle" style="position:fixed;z-index:12;right:14px;top:62px;padding:10px 14px;border:2px solid #b8d8ff;border-radius:12px;background:#183b55;color:#eef8ff;font-weight:700;display:none">♫ SOUND ON</button>
   <button id="micToggle" style="position:fixed;z-index:12;left:14px;top:14px;padding:11px 15px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">🎙 MIC OFF</button>
 
   <a-scene
@@ -684,6 +685,15 @@
           const touchingSurface = (++this.collisionFrame % 3 === 0) ? this.handTouchesWorld(worldNow) : false;
           const touching = touchingGround || touchingSurface;
           handPlanted[name] = touching;
+          if (touching && delta.length() > 0.018 && window.JungleAudio) {
+            const now = performance.now();
+            if (!this.lastSurfaceSound || now - this.lastSurfaceSound > 230) {
+              this.lastSurfaceSound = now;
+              const rigPos = this.el.object3D.position;
+              const onDeck = Math.hypot(rigPos.x, rigPos.z + 12) < 6.2 && rigPos.y > 5.3;
+              window.JungleAudio.playSurface(onDeck ? 'wood' : 'grass', Math.min(1, delta.length() * 5));
+            }
+          }
 
           // A planted hand acts like a temporary anchor: moving it pushes
           // the player's body in the opposite direction. Ignore tiny tracking noise.
@@ -1588,5 +1598,105 @@
       if (scene.hasLoaded) setup(); else scene.addEventListener('loaded', setup);
     })();
   </script>
+
+  <script>
+    /* Original procedural jungle ambience and material foley. No third-party
+       music or samples: all tones/noise are synthesized locally with Web Audio. */
+    (function () {
+      const toggle = document.getElementById('soundToggle');
+      let ctx = null, master = null, musicBus = null, musicOn = true, started = false;
+      let musicNodes = [];
+      function ensureAudio() {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return false;
+        if (!ctx) {
+          ctx = new AC();
+          master = ctx.createGain(); master.gain.value = 0.58; master.connect(ctx.destination);
+          musicBus = ctx.createGain(); musicBus.gain.value = 0.20; musicBus.connect(master);
+        }
+        if (ctx.state === 'suspended') ctx.resume();
+        return true;
+      }
+      function tone(freq, duration, type, volume, destination, when) {
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.type = type || 'sine'; osc.frequency.setValueAtTime(freq, when);
+        gain.gain.setValueAtTime(0.0001, when);
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, volume), when + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.0001, when + duration);
+        osc.connect(gain); gain.connect(destination || master);
+        osc.start(when); osc.stop(when + duration + 0.03);
+        return osc;
+      }
+      function startMusic() {
+        if (!ensureAudio() || started || !musicOn) return;
+        started = true;
+        // Gentle original ambient chord loop, with a soft filtered-noise bed.
+        const notes = [130.81, 164.81, 196.00, 246.94];
+        notes.forEach((f, i) => {
+          const o = ctx.createOscillator(), g = ctx.createGain(), filter = ctx.createBiquadFilter();
+          o.type = 'sine'; o.frequency.value = f;
+          filter.type = 'lowpass'; filter.frequency.value = 520;
+          g.gain.value = i === 0 ? 0.11 : 0.045;
+          o.connect(filter); filter.connect(g); g.connect(musicBus); o.start();
+          musicNodes.push(o);
+        });
+        const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.12;
+        const noise = ctx.createBufferSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
+        noise.buffer = buffer; noise.loop = true; nf.type = 'lowpass'; nf.frequency.value = 700;
+        ng.gain.value = 0.12; noise.connect(nf); nf.connect(ng); ng.connect(musicBus); noise.start(); musicNodes.push(noise);
+        // A sparse, high, soft bird-like motif; fully synthesized.
+        let n = 0;
+        const chirp = () => {
+          if (!started || !musicOn || !ctx) return;
+          const t = ctx.currentTime + 0.03;
+          const f = [659.25, 783.99, 987.77, 783.99][n++ % 4];
+          tone(f, 0.24, 'sine', 0.012, musicBus, t);
+          if (n % 3 === 0) tone(f * 1.25, 0.16, 'sine', 0.008, musicBus, t + 0.16);
+          window.setTimeout(chirp, 2200 + Math.random() * 2600);
+        };
+        window.setTimeout(chirp, 1200);
+      }
+      function stopMusic() {
+        started = false;
+        musicNodes.forEach(n => { try { n.stop(); } catch (_) {} });
+        musicNodes = [];
+      }
+      function playSurface(kind, strength) {
+        if (!ensureAudio()) return;
+        const t = ctx.currentTime + 0.005;
+        const amount = Math.max(0.18, Math.min(0.8, strength));
+        // Short filtered noise transient gives each material a distinct texture.
+        const len = Math.floor(ctx.sampleRate * (kind === 'wood' ? 0.13 : 0.19));
+        const b = ctx.createBuffer(1, len, ctx.sampleRate), d = b.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+        const src = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
+        src.buffer = b; filter.type = 'bandpass';
+        filter.frequency.value = kind === 'wood' ? 520 : 1450;
+        filter.Q.value = kind === 'wood' ? 1.1 : 0.55;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime((kind === 'wood' ? 0.22 : 0.12) * amount, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + (kind === 'wood' ? 0.14 : 0.20));
+        src.connect(filter); filter.connect(gain); gain.connect(master); src.start(t);
+        if (kind === 'wood') tone(105 + amount * 22, 0.11, 'triangle', 0.10 * amount, master, t);
+      }
+      function updateButton() { toggle.textContent = musicOn ? '♫ SOUND ON' : '♫ SOUND OFF'; }
+      toggle.addEventListener('click', () => {
+        musicOn = !musicOn;
+        if (musicOn) startMusic(); else stopMusic();
+        updateButton();
+      });
+      window.JungleAudio = { start: startMusic, playSurface };
+      const scene = document.querySelector('a-scene');
+      const show = () => { toggle.style.display = 'block'; };
+      if (scene.hasLoaded) show(); else scene.addEventListener('loaded', show);
+      document.getElementById('enterVR').addEventListener('click', startMusic);
+      document.addEventListener('keydown', e => { if (e.key === 'Enter') startMusic(); }, { once: true });
+      scene.addEventListener('enter-vr', startMusic);
+      updateButton();
+    })();
+  </script>
+
 </body>
 </html>
