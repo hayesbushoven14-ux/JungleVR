@@ -1359,6 +1359,69 @@
       }
     });
 
+    // Full third-person avatar used for other players in the room.
+    AFRAME.registerComponent('remote-monkey', {
+      schema: { color: { type: 'color', default: '#956044' } },
+      init: function () {
+        const T = AFRAME.THREE, root = this.el.object3D;
+        this.clock = 0; this.nextBlink = 1.5 + Math.random() * 2.5; this.blinkLeft = 0;
+        this.audioAnalyser = null; this.audioData = null;
+        this.fur = new T.MeshLambertMaterial({ color: this.data.color, flatShading: true });
+        this.darkFur = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
+        this.skin = new T.MeshLambertMaterial({ color: '#38251e', flatShading: true });
+        this.eyeWhite = new T.MeshLambertMaterial({ color: '#fff4df' });
+        this.pupilMat = new T.MeshBasicMaterial({ color: '#17110e' });
+        this.mouthMat = new T.MeshLambertMaterial({ color: '#25130f' });
+        const add = (geo, mat, pos, scale, parent=root) => {
+          const m = new T.Mesh(geo, mat); m.position.set(...pos); if(scale)m.scale.set(...scale); parent.add(m); return m;
+        };
+        const sphere = (r, mat, pos, scale, parent=root) => add(new T.SphereGeometry(r, 12, 9),mat,pos,scale,parent);
+        this.body = sphere(.34,this.fur,[0,1.02,0],[.78,1.12,.62]);
+        this.belly = sphere(.25,this.fur,[0,1.02,-.13],[.9,1.1,.45]);
+        this.head = sphere(.29,this.fur,[0,1.78,-.015],[1.05,.96,.9]);
+        sphere(.105,this.fur,[-.285,1.79,0],[1,.95,.7]); sphere(.105,this.fur,[.285,1.79,0],[1,.95,.7]);
+        this.muzzle = sphere(.145,this.skin,[0,1.69,-.245],[1.15,.72,.62]);
+        this.mouth = sphere(.055,this.mouthMat,[0,1.625,-.365],[.95,.15,.25]);
+        this.eyes=[];
+        [-1,1].forEach(side=>{
+          sphere(.063,this.eyeWhite,[side*.105,1.825,-.245],[.82,1.05,.48]);
+          sphere(.027,this.pupilMat,[side*.105,1.825,-.282],[.85,1,.5]);
+          const lid=sphere(.067,this.fur,[side*.105,1.84,-.29],[.9,.02,.4]); this.eyes.push(lid);
+        });
+        this.arms=[];
+        [-1,1].forEach(side=>{
+          const pivot=new T.Group(); pivot.position.set(side*.27,1.38,0); root.add(pivot);
+          const upper=add(new T.CylinderGeometry(.075,.105,.48,10),this.fur,[0,-.24,0],[1,1,1],pivot); upper.rotation.z=side*-.13;
+          const elbow=sphere(.083,this.fur,[side*-.025,-.48,0],[1,1,1],pivot);
+          const fore=add(new T.CylinderGeometry(.055,.08,.43,10),this.fur,[side*-.035,-.69,-.015],[1,1,1],pivot); fore.rotation.z=side*.06;
+          const hand=sphere(.105,this.fur,[side*-.04,-.94,-.045],[1.15,.75,1.1],pivot);
+          for(let j=0;j<3;j++) sphere(.028,this.skin,[side*-.04+(j-1)*.045,-1.015,-.105],[.8,.8,1.5],pivot);
+          this.arms.push({pivot,side});
+        });
+        sphere(.16,this.fur,[0,.62,.015],[.9,.7,.75]);
+      },
+      setAudioStream: function(stream) {
+        try {
+          const Ctx=window.AudioContext||window.webkitAudioContext; if(!Ctx)return;
+          if(!this.audioContext)this.audioContext=new Ctx();
+          const source=this.audioContext.createMediaStreamSource(stream);
+          const analyser=this.audioContext.createAnalyser(); analyser.fftSize=256; source.connect(analyser);
+          this.audioSource=source; this.audioAnalyser=analyser; this.audioData=new Uint8Array(analyser.frequencyBinCount);
+        } catch(e) { console.warn('Remote mouth animation unavailable',e); }
+      },
+      tick: function(time, dt) {
+        const d=Math.min((dt||16)/1000,.05); this.clock+=d;
+        this.arms.forEach(a=>{ a.pivot.rotation.x=Math.sin(this.clock*3.1+a.side)*.19; a.pivot.rotation.z=a.side*(.08+Math.sin(this.clock*2.2+a.side)*.08); });
+        if(this.blinkLeft>0){ this.blinkLeft-=d; const v=this.blinkLeft>.10? .08 : Math.max(.08,this.blinkLeft/.10); this.eyes.forEach(e=>e.scale.y=.02*v); }
+        else { this.eyes.forEach(e=>e.scale.y=.02); this.nextBlink-=d; if(this.nextBlink<=0){this.blinkLeft=.18;this.nextBlink=2.1+Math.random()*3.8;} }
+        let level=0;
+        if(this.audioAnalyser&&this.audioData){this.audioAnalyser.getByteFrequencyData(this.audioData);let sum=0;for(let i=2;i<18;i++)sum+=this.audioData[i];level=Math.min(1,(sum/16)/95);}
+        this.mouth.scale.y=.12+level*.9;
+        this.head.rotation.y=Math.sin(this.clock*.75)*.045;
+      },
+      update: function(old){ if(this.fur)this.fur.color.set(this.data.color); }
+    });
+
     /* ------------------------------------------------------------------
        Lightweight peer-to-peer room networking. PeerJS provides signaling;
        movement is sent directly between players. No account or API key needed.
@@ -1399,30 +1462,24 @@
         const T = AFRAME.THREE;
         entity = document.createElement('a-entity');
         entity.setAttribute('position', '0 0 0');
-        const body = document.createElement('a-sphere');
-        body.setAttribute('radius', '0.34'); body.setAttribute('color', '#d88a54');
-        body.setAttribute('position', '0 1.25 0'); entity.appendChild(body);
-        const head = document.createElement('a-sphere');
-        head.setAttribute('radius', '0.27'); head.setAttribute('color', '#a96842');
-        head.setAttribute('position', '0 1.78 0'); entity.appendChild(head);
-        const eye1 = document.createElement('a-sphere'); eye1.setAttribute('radius', '.035'); eye1.setAttribute('color', '#111'); eye1.setAttribute('position', '-.09 1.81 -.23'); entity.appendChild(eye1);
-        const eye2 = eye1.cloneNode(); eye2.setAttribute('position', '.09 1.81 -.23'); entity.appendChild(eye2);
-        // name tag (a canvas picture, so no fonts need to download)
+        entity.setAttribute('remote-monkey', '');
         const tag = document.createElement('a-entity');
-        tag.setAttribute('position', '0 2.3 0'); tag.setAttribute('jvr-billboard', '');
+        tag.setAttribute('position', '0 2.35 0'); tag.setAttribute('jvr-billboard', '');
         const c = document.createElement('canvas'); c.width = 512; c.height = 128;
         entity._tagCanvas = c; entity._tagTex = new T.CanvasTexture(c);
         if (T.SRGBColorSpace) entity._tagTex.colorSpace = T.SRGBColorSpace;
         const tagMesh = new T.Mesh(new T.PlaneGeometry(1.2, 0.3),
           new T.MeshBasicMaterial({ map: entity._tagTex, side: T.DoubleSide, toneMapped: false }));
-        entity.appendChild(tag);
-        tag.setObject3D('tag', tagMesh);
-        entity._body = body; entity._head = head; entity._name = ''; entity._hex = '';
+        entity.appendChild(tag); tag.setObject3D('tag', tagMesh);
+        entity._name = ''; entity._hex = '';
         scene.appendChild(entity); remotes.set(id, entity); return entity;
       }
       function paint(entity, name, hex) {
         if (hex && entity._hex !== hex) {
-          entity._hex = hex; entity._body.setAttribute('color', hex); entity._head.setAttribute('color', hex);
+          entity._hex = hex;
+          const avatar = entity.components && entity.components['remote-monkey'];
+          if (avatar) avatar.el.setAttribute('remote-monkey', 'color: ' + hex);
+          else entity.setAttribute('remote-monkey', 'color: ' + hex);
         }
         if (name && entity._name !== name) { entity._name = name; drawTag(entity, name); }
       }
@@ -1434,7 +1491,7 @@
       function playRemoteAudio(peerId, stream) {
         let audio = document.getElementById('voice-' + peerId.replace(/[^a-z0-9_-]/gi, ''));
         if (!audio) { audio = document.createElement('audio'); audio.id = 'voice-' + peerId.replace(/[^a-z0-9_-]/gi, ''); audio.autoplay = true; audio.playsInline = true; audio.style.display = 'none'; document.body.appendChild(audio); }
-        audio.srcObject = stream; audio.play().catch(() => {});
+        audio.srcObject = stream; audio.play().catch(() => {}); const avatar = remotes.get(peerId); if (avatar && avatar.components['remote-monkey']) avatar.components['remote-monkey'].setAudioStream(stream);
       }
       function startVoiceCall(peerId) {
         if (!peer || !localStream || !micEnabled || voiceCalls.has(peerId)) return;
