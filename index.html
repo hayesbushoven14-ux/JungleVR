@@ -434,6 +434,7 @@
         const T = AFRAME.THREE;
         const root = this.el.object3D;
         this.collisionMeshes = [];
+        this.wallSegs = [];            // treehouse wall pieces as line segments {ax,az,bx,bz} - solid for body and hands
         const rng = mulberry32(20261206);
         const pick = (arr) => arr[Math.floor(rng() * arr.length)];
         const dummy = new T.Object3D();
@@ -824,7 +825,10 @@
         const wallMat = new T.MeshLambertMaterial({ color: 0xc9a06a, flatShading: true });
         const shopRoof = new T.MeshLambertMaterial({ color: 0x4d5fc7, flatShading: true });
         // One wall piece: solid bottom, a window gap, solid top and two corner posts.
+        const wallSegs = this.wallSegs;
         function wallSeg(cx, cz, ang, len) {
+          const hx = Math.cos(ang) * len / 2, hz = -Math.sin(ang) * len / 2;
+          wallSegs.push({ ax: cx - hx, az: cz - hz, bx: cx + hx, bz: cz + hz });
           const g = new T.Group();
           g.position.set(cx, PY + 0.25, cz); g.rotation.y = ang;
           const part = (w, h, d, m, x, y) => {
@@ -1073,20 +1077,39 @@
         const inVR = this.el.sceneEl.is('vr-mode');
         const head = this.head.object3D, rig = this.el.object3D;
         const gm = this.el.components['gorilla-move'];
+        const T = AFRAME.THREE;
+        const hp = this._hp || (this._hp = new T.Vector3()), before = this._hb || (this._hb = new T.Vector3());
+        const iq = this._iq || (this._iq = new T.Quaternion());
         this.euler.setFromQuaternion(head.quaternion, 'YXZ');
         for (let i = 0; i < 2; i++) {
           const wrap = this.wraps[i].object3D, hand = this.hands[i].object3D, raw = hand.position;
           if (!inVR || raw.lengthSq() === 0) { wrap.position.set(0, 0, 0); continue; }
           this.shoulder.set(i === 0 ? -0.24 : 0.24, -0.34, 0.10).applyAxisAngle(this.up, this.euler.y).add(head.position);
           wrap.position.copy(raw).sub(this.shoulder).multiplyScalar(this.data.reach - 1);
-          // stop the longer arm from sinking through the floor
+          wrap.updateMatrixWorld(true);
           if (gm) {
+            // 1) solid floor: the hand rests on the ground instead of sinking in
             hand.updateWorldMatrix(true, false);
-            const e = hand.matrixWorld.elements, floor = gm.floorHeightAt(e[12], e[14]) + 0.05;
-            if (e[13] < floor && floor - e[13] < 1) wrap.position.y += floor - e[13];
+            let e = hand.matrixWorld.elements;
+            const floor = gm.floorHeightAt(e[12], e[14]) + 0.05;
+            if (e[13] < floor && floor - e[13] < 3) wrap.position.y += floor - e[13];
+            // 2) solid walls and trunks: the hand stops at the surface (unless you are gripping a tree)
+            wrap.updateMatrixWorld(true);
+            hand.updateWorldMatrix(true, false);
+            e = hand.matrixWorld.elements;
+            hp.set(e[12], e[13], e[14]); before.copy(hp);
+            const grabbing = gm.climb.on || gm.held[i === 0 ? 'left' : 'right'];
+            if (gm.pushOutPoint(hp, 0.1, !grabbing)) {
+              hp.sub(before);                                   // world-space correction -> rig-local
+              rig.getWorldQuaternion(iq).invert(); hp.applyQuaternion(iq);
+              wrap.position.add(hp);
+            }
           }
           wrap.updateMatrixWorld(true);
         }
+        // draw the arms AFTER the hands are final, so they never trail one frame behind
+        const ma = this.el.components['monkey-arms'];
+        if (ma) ma.fit();
       }
     });
 
@@ -1134,7 +1157,8 @@
       remove: function () {
         window.removeEventListener('jvr-profile', this.applyProfile);
       },
-      tick: function () {
+      tock: function () { if (!this.el.components['long-arms']) this.fit(); },
+      fit: function () {
         if (!this.leftHand || !this.rightHand || !this.head) return;
         const rig = this.el.object3D;
         rig.updateWorldMatrix(true, false);
@@ -1509,8 +1533,8 @@
         this.worldComponent = worldEntity && worldEntity.components['jungle-world'];
         this.raycaster = new T.Raycaster();
         this.raycaster.near = 0;
-        this.raycaster.far = Math.min(this.data.handReach + 0.08, 0.62);
-        this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1)];
+        this.raycaster.far = 0.3;
+        this.rayDirections = [new T.Vector3(0, -1, 0), new T.Vector3(0, 0, -1), new T.Vector3(0, 0, 1), new T.Vector3(1, 0, 0), new T.Vector3(-1, 0, 0)];
         this.collisionFrame = 0;
         this.headEl = this.el.querySelector('#head');
         // Per-hand state (VR): smoothed velocity, planted flag, cached surface contact
@@ -1745,6 +1769,85 @@
         if (this.welcomePrompt) this.welcomePrompt.setAttribute('visible', false);
       },
 
+      /* ---------------- Solid world: walls + trunks (body and hands) ---------------- */
+      // Pushes the point (px,pz) out of wall segment w if it is closer than r. Result in this._sp.
+      segPush: function (px, pz, w, r) {
+        const abx = w.bx - w.ax, abz = w.bz - w.az, l2 = abx * abx + abz * abz;
+        let t = l2 > 1e-9 ? ((px - w.ax) * abx + (pz - w.az) * abz) / l2 : 0;
+        t = t < 0 ? 0 : (t > 1 ? 1 : t);
+        const cx = w.ax + abx * t, cz = w.az + abz * t, dx = px - cx, dz = pz - cz, d2 = dx * dx + dz * dz;
+        if (d2 >= r * r) return false;
+        const sp = this._sp || (this._sp = { x: 0, z: 0 });
+        if (d2 > 1e-8) { const d = Math.sqrt(d2); sp.x = cx + dx / d * r; sp.z = cz + dz / d * r; }
+        else { const l = Math.sqrt(l2) || 1; sp.x = cx + (-abz / l) * r; sp.z = cz + (abx / l) * r; }
+        return true;
+      },
+      // Body: slide along trunks and treehouse walls (a few passes so corners/overlaps do not jitter)
+      resolveBody: function (pos, vel) {
+        const wc = this.worldComponent; if (!wc) return;
+        const trees = wc.treeObstacles || [], walls = wc.wallSegs || [], R = 0.36;
+        const onWallLevel = pos.y > 5.9 && pos.y < 9.7;
+        for (let pass = 0; pass < 3; pass++) {
+          let hit = false;
+          for (let i = 0; i < trees.length; i++) {
+            const tr = trees[i], dx = pos.x - tr.x, dz = pos.z - tr.z, md = tr.r + R;
+            if (dx > md || dx < -md || dz > md || dz < -md) continue;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < md * md && d2 > 0.0001) {
+              const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
+              pos.x = tr.x + nx * md; pos.z = tr.z + nz * md;
+              const into = vel.x * nx + vel.z * nz;
+              if (into < 0) { vel.x -= into * nx; vel.z -= into * nz; }
+              hit = true;
+            }
+          }
+          if (onWallLevel) for (let i = 0; i < walls.length; i++) {
+            const w = walls[i];
+            if (this.segPush(pos.x, pos.z, w, R)) {
+              const sp = this._sp, nx = sp.x - pos.x, nz = sp.z - pos.z, nl = Math.hypot(nx, nz);
+              pos.x = sp.x; pos.z = sp.z;
+              if (nl > 1e-6) { const ux = nx / nl, uz = nz / nl, into = vel.x * ux + vel.z * uz; if (into < 0) { vel.x -= into * ux; vel.z -= into * uz; } }
+              hit = true;
+            }
+          }
+          if (!hit) break;
+        }
+      },
+      // Hand: push the world-space point out of walls (and trunks when withTrees). Returns true if it moved.
+      pushOutPoint: function (p, r, withTrees) {
+        const wc = this.worldComponent; if (!wc) return false;
+        let moved = false;
+        if (p.y > 6.0 && p.y < 9.7) {
+          const walls = wc.wallSegs || [];
+          for (let i = 0; i < walls.length; i++) if (this.segPush(p.x, p.z, walls[i], r)) { p.x = this._sp.x; p.z = this._sp.z; moved = true; }
+        }
+        if (withTrees) {
+          const trees = wc.treeObstacles || [];
+          for (let i = 0; i < trees.length; i++) {
+            const tr = trees[i], dx = p.x - tr.x, dz = p.z - tr.z, md = tr.r + r;
+            if (dx > md || dx < -md || dz > md || dz < -md) continue;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < md * md && d2 > 0.0001) { const d = Math.sqrt(d2); p.x = tr.x + dx / d * md; p.z = tr.z + dz / d * md; moved = true; }
+          }
+        }
+        return moved;
+      },
+      // Is this point resting against a wall or trunk? (lets you push off them like the ground)
+      nearSolid: function (p, r) {
+        const wc = this.worldComponent; if (!wc) return false;
+        if (p.y > 6.0 && p.y < 9.7) {
+          const walls = wc.wallSegs || [];
+          for (let i = 0; i < walls.length; i++) if (this.segPush(p.x, p.z, walls[i], r)) return true;
+        }
+        const trees = wc.treeObstacles || [];
+        for (let i = 0; i < trees.length; i++) {
+          const tr = trees[i], dx = p.x - tr.x, dz = p.z - tr.z, md = tr.r + r;
+          if (dx > md || dx < -md || dz > md || dz < -md) continue;
+          if (dx * dx + dz * dz < md * md) return true;
+        }
+        return false;
+      },
+
       handTouchesWorld: function (handWorld) {
         const T = AFRAME.THREE;
         // Cast short rays around the controller. Ignore the player's own rig
@@ -1761,10 +1864,10 @@
               if (node === this.el.object3D) { belongsToPlayer = true; break; }
               node = node.parent;
             }
-            if (!belongsToPlayer && hits[j].distance <= this.data.handReach) return true;
+            if (!belongsToPlayer && hits[j].distance <= 0.3) return true;
           }
         }
-        return false;
+        return this.nearSolid(handWorld, 0.17);
       },
 
       /* ---- VR: read one hand. Returns the body velocity this hand wants, or null. ---- */
@@ -1789,9 +1892,9 @@
         st.vel.multiplyScalar(0.4).addScaledVector(delta, 0.6 / dt);
 
         const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
-        const touchingGround = worldNow.y <= floorY + 0.85;
+        const touchingGround = worldNow.y <= floorY + (st.planted ? 0.26 : 0.14);   // real contact, with hysteresis so it does not flicker
         // Surface raycast every 3rd frame per hand, but the result is held in between (no flicker).
-        if ((++st.frame % 3) === 0) st.surface = this.handTouchesWorld(worldNow);
+        if ((++st.frame % 2) === 0) st.surface = this.handTouchesWorld(worldNow);
         const touching = touchingGround || st.surface;
         const justPlanted = touching && !st.planted;
         st.planted = touching;
@@ -1904,21 +2007,8 @@
         const vyBefore = this.velocity.y;
         rig.position.addScaledVector(this.velocity, dt);
 
-        // Keep the player capsule from passing through tree trunks. Resolve in
-        // X/Z only so movement remains smooth and responsive.
-        const obstacles = this.worldComponent && this.worldComponent.treeObstacles || [];
-        for (const tree of obstacles) {
-          const dx = rig.position.x - tree.x, dz = rig.position.z - tree.z;
-          const minDist = tree.r + 0.38;
-          const d2 = dx * dx + dz * dz;
-          if (d2 < minDist * minDist && d2 > 0.0001) {
-            const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
-            rig.position.x = tree.x + nx * minDist;
-            rig.position.z = tree.z + nz * minDist;
-            const into = this.velocity.x * nx + this.velocity.z * nz;
-            if (into < 0) { this.velocity.x -= into * nx; this.velocity.z -= into * nz; }
-          }
-        }
+        // Solid trunks, columns and treehouse walls: slide along them, no jitter.
+        this.resolveBody(rig.position, this.velocity);
 
         // Stone wall around the map: nobody can leave.
         const rr = Math.hypot(rig.position.x, rig.position.z), maxR = WALL_R - 2.2;
@@ -1938,14 +2028,15 @@
         if (gapUp > 0) {
           // Walking up small steps glides smoothly; real falls and big jumps still snap.
           if (gapUp > 0.45 || this.velocity.y < -2) rig.position.y = floorY;
-          else rig.position.y += Math.min(gapUp, 9 * dt);
+          else rig.position.y += Math.min(gapUp, Math.max(9 * dt, gapUp * (1 - Math.exp(-28 * dt))));
           if (this.velocity.y < 0) this.velocity.y = 0;
         } else if (wasGrounded && -gapUp < 0.3 && this.velocity.y <= 0.2) {
           // Stay glued to the ground when walking down slopes and stairs (no tiny falls).
-          rig.position.y = floorY;
+          rig.position.y += (floorY - rig.position.y) * (1 - Math.exp(-30 * dt));   // glide down stairs/slopes instead of popping
+          if (rig.position.y - floorY < 0.01) rig.position.y = floorY;
           this.velocity.y = 0;
         }
-        this.grounded = rig.position.y <= floorY + 0.06 && this.velocity.y <= 0.5;
+        this.grounded = rig.position.y <= floorY + (wasGrounded ? 0.3 : 0.06) && this.velocity.y <= 0.5;
 
         // No sliding: on the ground, speed dies out fast unless a hand is pushing.
         // In the air, only a tiny drag, so jumps and flings keep their momentum.
