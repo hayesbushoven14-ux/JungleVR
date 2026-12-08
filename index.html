@@ -1352,8 +1352,8 @@
         handReach: { default: 0.75 },
         jumpSpeed: { default: 4.8 },
         // Desktop walking
-        walkSpeed: { default: 3.4 },
-        sprintSpeed: { default: 5.6 },
+        walkSpeed: { default: 5.4 },
+        sprintSpeed: { default: 9.0 },
         walkJump: { default: 4.6 }
       },
 
@@ -1384,6 +1384,7 @@
         this.stepSide = 0; this.lastStepAt = 0; this.lastTapAt = 0;
         // Desktop keyboard walking
         this.keys = {}; this.jumpQueued = false;
+        this.coyote = 0; this.jumpBuf = 0; this.smY = 0; this.smT = 0;   // jump forgiveness + smoothed camera for steps/slopes
         const lobby = () => document.getElementById('lobbyPanel');
         this.climb = { on: false, t: 0, tree: null, cool: 0, msg: '', msgT: 0, prev: { left: null, right: null }, acc: 0, shown: '' };
         this.held = { left: false, right: false }; this.gripHeld = { left: false, right: false }; this.grabQueued = false;
@@ -1627,13 +1628,18 @@
         const inWater = surfaceAt(rig.x, rig.z, rig.y) === 'water';
         const top = (sprint ? d.sprintSpeed : d.walkSpeed) * (inWater ? 0.65 : 1);
         const tx = wx * top, tz = wz * top;
-        // Fast ramp up and a very quick stop: a walk, not a slide.
-        const accel = len > 0.01 ? (this.grounded ? 32 : 7) : (this.grounded ? 48 : 0.5);
+        // Smooth, snappy easing (exponential) instead of a hard linear ramp. Full speed in ~0.15s, soft stop.
+        const rate = len > 0.01 ? (this.grounded ? 14 : 4) : (this.grounded ? 16 : 0.6);
+        const kk = 1 - Math.exp(-rate * dt);
         const dx = tx - this.velocity.x, dz = tz - this.velocity.z;
-        const dl = Math.hypot(dx, dz), stepV = accel * dt;
-        if (dl <= stepV) { this.velocity.x = tx; this.velocity.z = tz; }
-        else { this.velocity.x += dx / dl * stepV; this.velocity.z += dz / dl * stepV; }
-        if (this.jumpQueued && this.grounded) { this.velocity.y = d.walkJump; this.grounded = false; }
+        if (dx * dx + dz * dz < 0.0009) { this.velocity.x = tx; this.velocity.z = tz; }
+        else { this.velocity.x += dx * kk; this.velocity.z += dz * kk; }
+        // Jump forgiveness: a short grace time after leaving the ground, and a short input buffer before landing.
+        this.coyote = this.grounded ? 0.12 : Math.max(0, this.coyote - dt);
+        this.jumpBuf = this.jumpQueued ? 0.12 : Math.max(0, this.jumpBuf - dt);
+        if (this.jumpBuf > 0 && (this.grounded || this.coyote > 0)) {
+          this.velocity.y = d.walkJump; this.grounded = false; this.coyote = 0; this.jumpBuf = 0;
+        }
         this.jumpQueued = false;
         this.sprinting = sprint && len > 0.01;
       },
@@ -1647,6 +1653,8 @@
 
         if (inVR) {
           if (head && this.bobY) { head.position.y -= this.bobY; this.bobY = 0; this.bobW = 0; }
+          if (head && this.smY) { head.position.y -= this.smY; this.smY = 0; }
+          this.smT = 0;
           if (!this.started || !this.leftHand || !this.rightHand) return;
         } else if (!this.started) {
           // Desktop preview: the first WASD / arrow key press starts the game.
@@ -1730,13 +1738,16 @@
 
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         const gapUp = floorY - rig.position.y;
+        const STEP_DOWN = inVR ? 0.3 : 0.65;       // how far we stay glued going down stairs / slopes
         if (gapUp > 0) {
-          // Walking up small steps glides smoothly; real falls and big jumps still snap.
-          if (gapUp > 0.45 || this.velocity.y < -2) rig.position.y = floorY;
-          else rig.position.y += Math.min(gapUp, 9 * dt);
+          // Step up instantly so stairs and hills never slow you down or leave you "in the air".
+          // On desktop the camera eases the change, so it looks smooth instead of jerky.
+          if (!inVR && gapUp <= 0.65 && this.velocity.y > -2) this.smT = Math.max(-0.5, this.smT - gapUp);
+          rig.position.y = floorY;
           if (this.velocity.y < 0) this.velocity.y = 0;
-        } else if (wasGrounded && -gapUp < 0.3 && this.velocity.y <= 0.2) {
+        } else if (wasGrounded && -gapUp < STEP_DOWN && this.velocity.y <= 0.2) {
           // Stay glued to the ground when walking down slopes and stairs (no tiny falls).
+          if (!inVR) this.smT = Math.min(0.5, this.smT - gapUp);
           rig.position.y = floorY;
           this.velocity.y = 0;
         }
@@ -1789,8 +1800,10 @@
           const amp = this.sprinting ? 0.075 : 0.055;
           const dip = Math.abs(Math.sin(this.phase * Math.PI));     // 0 exactly when a foot lands
           const by = this.bobW * amp * (dip - 0.55);
-          head.position.y += by - this.bobY;
-          this.bobY = by;
+          this.smT *= Math.exp(-11 * dt);                        // ease the camera after steps / slope changes
+          if (Math.abs(this.smT) < 0.0005) this.smT = 0;
+          head.position.y += (by - this.bobY) + (this.smT - this.smY);
+          this.bobY = by; this.smY = this.smT;
         }
       }
     });
