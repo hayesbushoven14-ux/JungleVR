@@ -137,13 +137,14 @@
       { id: 'scarfred',  name: 'RED SCARF',   slot: 'scarf', price: 100 },
       { id: 'scarfblue', name: 'BLUE SCARF',  slot: 'scarf', price: 100 },
       { id: 'bowtie',    name: 'BOW TIE',     slot: 'scarf', price: 200 },
-      { id: 'scarfgold', name: 'GOLD SCARF',  slot: 'scarf', price: 400 }
+      { id: 'scarfgold', name: 'GOLD SCARF',  slot: 'scarf', price: 400 },
+      { id: 'diamond',   name: 'SHINE ON ME', slot: 'badge', price: 0, admin: true }   // admin-only badge
     ];
     window.cosmeticName = function (id) {
       const c = window.COSMETICS.find(function (x) { return x.id === id; });
       return c ? c.name : 'NONE';
     };
-    window.makeCosmetic = function (id) {
+    window.makeCosmetic = function (id, inShop) {
       const T = AFRAME.THREE, g = new T.Group();
       const M = function (c, e) { return new T.MeshLambertMaterial({ color: c, flatShading: true, side: T.DoubleSide, emissive: e || 0x000000 }); };
       const add = function (geo, mat, x, y, z) { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
@@ -174,6 +175,24 @@
         add(new T.ConeGeometry(0.09, 0.2, 8), m, -0.11, 0, -0.26).rotation.z = -Math.PI / 2;
         add(new T.ConeGeometry(0.09, 0.2, 8), m, 0.11, 0, -0.26).rotation.z = Math.PI / 2;
         add(new T.SphereGeometry(0.05, 8, 6), M(0x7a1a1a), 0, 0, -0.26);
+      } else if (id === 'diamond') {
+        // Chest badge: a glowing diamond (same shape as the crystals) above a "SHINE ON ME" plate
+        const gem = add(new T.OctahedronGeometry(1, 0), new T.MeshBasicMaterial({ color: 0x7df9ff }), 0, 0.1, -0.25);
+        gem.scale.set(0.075, 0.12, 0.075);
+        const rim = add(new T.OctahedronGeometry(1, 0), new T.MeshBasicMaterial({ color: 0xffffff, wireframe: true }), 0, 0.1, -0.25);
+        rim.scale.set(0.088, 0.136, 0.088);
+        add(new T.BoxGeometry(0.27, 0.075, 0.015), M(0x12202e), 0, -0.07, -0.215);
+        const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
+        const x = cv.getContext('2d');
+        x.fillStyle = '#12202e'; x.fillRect(0, 0, 256, 64);
+        x.strokeStyle = '#7df9ff'; x.lineWidth = 5; x.strokeRect(2, 2, 252, 60);
+        x.fillStyle = '#7df9ff'; x.font = 'bold 34px Arial'; x.textAlign = 'center'; x.textBaseline = 'middle';
+        x.fillText('SHINE ON ME', 128, 34);
+        const tex = new T.CanvasTexture(cv); if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
+        const label = new T.Mesh(new T.PlaneGeometry(0.25, 0.0625),
+          new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide, toneMapped: false }));
+        label.position.set(0, -0.07, -0.2235); label.rotation.y = Math.PI; g.add(label);
+        if (inShop) g.children.forEach(function (ch) { ch.position.z += 0.23; });   // centre it so it spins on the pedestal
       } else return null;
       return g;
     };
@@ -186,7 +205,12 @@
       const KEY = 'jvr-profile-v1', HALF_DAY = 12 * 60 * 60 * 1000, BONUS = 100;
       const P = { name: 'MONKEY' + (100 + Math.floor(Math.random() * 900)), r: 5, g: 3, b: 2,
                   turn: 'SNAP', turnSpeed: 5, hex: '#8e5539',
-                  coins: 0, lastBonus: 0, owned: [], equipped: { hat: '', scarf: '' } };
+                  coins: 0, lastBonus: 0, owned: [], equipped: { hat: '', scarf: '', badge: '' } };
+      // Admin is unlocked from the computer (NAME menu) and remembered in this browser.
+      const isAdmin = function () {
+        if (window.JungleAdmin) return !!window.JungleAdmin.unlocked;
+        try { return localStorage.getItem('jvr-admin-v1') === '1'; } catch (e) { return false; }
+      };
       const find = function (id, slot) {
         return window.COSMETICS.find(function (c) { return c.id === id && (!slot || c.slot === slot); });
       };
@@ -210,10 +234,10 @@
         if (patch.coins !== undefined) { const v = Math.floor(Number(patch.coins)); if (v >= 0 && v < 1e9) P.coins = v; }
         if (patch.lastBonus !== undefined) { const v = Number(patch.lastBonus); if (isFinite(v) && v >= 0) P.lastBonus = v; }
         if (Array.isArray(patch.owned)) {
-          P.owned = patch.owned.filter(function (id, i, a) { return find(id) && a.indexOf(id) === i; });
+          P.owned = patch.owned.filter(function (id, i, a) { return find(id) && a.indexOf(id) === i && (!find(id).admin || isAdmin()); });
         }
         if (patch.equipped && typeof patch.equipped === 'object') {
-          ['hat', 'scarf'].forEach(function (s) {
+          ['hat', 'scarf', 'badge'].forEach(function (s) {
             const id = patch.equipped[s];
             if (id === '' || (find(id, s) && P.owned.indexOf(id) >= 0)) P.equipped[s] = id;
           });
@@ -258,9 +282,18 @@
         const c = find(id);
         if (!c) return 'none';
         if (P.owned.indexOf(id) >= 0) return 'owned';
-        if (P.coins < c.price) return 'poor';
-        P.coins -= c.price; P.owned.push(id); P.equipped[c.slot] = id; save(); changed();
+        const admin = isAdmin();
+        if (c.admin && !admin) return 'admin';                // admin-only items
+        const cost = admin ? 0 : c.price;                     // admins get everything free
+        if (P.coins < cost) return 'poor';
+        P.coins -= cost; P.owned.push(id); P.equipped[c.slot] = id; save(); changed();
         return 'bought';
+      };
+      P.isAdmin = isAdmin;
+      P.grant = function (id) {                               // give an item without equipping it
+        const c = find(id);
+        if (!c || P.owned.indexOf(id) >= 0 || (c.admin && !isAdmin())) return false;
+        P.owned.push(id); save(); changed(); return true;
       };
       P.toggleEquip = function (id) {
         const c = find(id);
@@ -2211,8 +2244,8 @@
           text('YOUR WALLET', 512, 195, 34, '#9be8b4');
           text(P.coins + ' COINS', 512, 262, 76, '#ffe14d');
           text('NEXT +100 COINS IN ' + P.fmtLeft(), 512, 322, 30, '#ffffff');
-          text('HAT: ' + window.cosmeticName(P.equipped.hat) + '      SCARF: ' + window.cosmeticName(P.equipped.scarf), 512, 380, 28, '#baffc9');
-          text('OPTION 1 = REMOVE HAT      OPTION 2 = REMOVE SCARF', 512, 430, 24, '#ffffff');
+          text('HAT: ' + window.cosmeticName(P.equipped.hat) + '   SCARF: ' + window.cosmeticName(P.equipped.scarf) + '   BADGE: ' + window.cosmeticName(P.equipped.badge), 512, 380, 24, '#baffc9');
+          text('OPTION 1 = REMOVE HAT   2 = REMOVE SCARF   3 = REMOVE BADGE', 512, 430, 22, '#ffffff');
           text('BUY ITEMS IN THE SHOP ROOM (WEST SIDE)', 512, 480, 28, '#ffe14d');
         }
 
@@ -2301,7 +2334,7 @@
           const A = window.JungleAdmin;
           if (A && this.nameInput.toUpperCase() === A.CODE) {          // secret name = admin unlock (your name is left unchanged)
             const was = A.unlocked; A.unlock(); this.nameInput = P.name;
-            this.say(was ? 'ADMIN ALREADY ON' : 'ADMIN UNLOCKED! PRESS X'); return true;
+            this.say(was ? 'ADMIN ALREADY ON' : 'ADMIN UNLOCKED! PRESS X - DIAMOND ADDED'); return true;
           }
           if (this.nameInput.length > 12) { this.say('12 CHARACTERS MAX'); return false; }
           P.set({ name: this.nameInput }); this.say('NAME SAVED: ' + P.name); return true;
@@ -2324,6 +2357,7 @@
         if (this.page === 'SHOP') {
           if (n === 1) { P.unequip('hat'); this.say('HAT REMOVED'); return true; }
           if (n === 2) { P.unequip('scarf'); this.say('SCARF REMOVED'); return true; }
+          if (n === 3) { P.unequip('badge'); this.say('BADGE REMOVED'); return true; }
           this.say('THAT OPTION IS NOT USED HERE'); return false;
         }
         if (this.page === 'ROOM') {
@@ -2497,7 +2531,7 @@
           const button = new T.Mesh(new T.BoxGeometry(0.3, 0.05, 0.16), new T.MeshLambertMaterial({ color: 0x2fbf6b }));
           button.position.set(0, 1.08, 0.2); ped.add(button);
           const holder = new T.Group(); holder.position.set(0, 1.5, -0.05); ped.add(holder);
-          const item = window.makeCosmetic(c.id); if (item) holder.add(item);
+          const item = window.makeCosmetic(c.id, true); if (item) { if (c.slot === 'badge') item.scale.setScalar(1.8); holder.add(item); }
           const canvas = makeCanvas(256, 128), label = makeLabel(canvas, 1.1, 0.55);
           label.position.set(0, 2.5, 0.05); ped.add(label);
           self.items.push({ c: c, ped: ped, button: button, holder: holder, canvas: canvas, label: label });
@@ -2524,18 +2558,19 @@
         const P = window.JungleProfile;
         this.items.forEach(function (it) {
           const owned = P.owned.indexOf(it.c.id) >= 0, eq = P.equipped[it.c.slot] === it.c.id;
+          const free = P.isAdmin(), locked = !!it.c.admin && !free;
           const g = it.canvas.getContext('2d');
           g.fillStyle = '#0d2a1f'; g.fillRect(0, 0, 256, 128);
           g.strokeStyle = eq ? '#2b8fd9' : (owned ? '#d9a92b' : '#7cff9b'); g.lineWidth = 6; g.strokeRect(3, 3, 250, 122);
           g.textAlign = 'center'; g.textBaseline = 'middle';
           g.fillStyle = '#ffffff'; g.font = 'bold 28px Arial'; g.fillText(it.c.name, 128, 30);
-          g.fillStyle = '#ffe14d'; g.font = 'bold 32px Arial'; g.fillText(owned ? 'OWNED' : (it.c.price + ' COINS'), 128, 68);
+          g.fillStyle = '#ffe14d'; g.font = 'bold 32px Arial'; g.fillText(owned ? 'OWNED' : (locked ? 'ADMIN ONLY' : (free ? 'FREE (ADMIN)' : it.c.price + ' COINS')), 128, 68);
           g.fillStyle = '#baffc9'; g.font = 'bold 19px Arial';
-          g.fillText(eq ? 'WEARING - TOUCH TO REMOVE' : (owned ? 'TOUCH BUTTON TO WEAR' : 'TOUCH BUTTON TO BUY'), 128, 103);
+          g.fillText(eq ? 'WEARING - TOUCH TO REMOVE' : (owned ? 'TOUCH BUTTON TO WEAR' : (locked ? 'UNLOCK ADMIN TO GET' : 'TOUCH BUTTON TO BUY')), 128, 103);
           it.label.userData.tex.needsUpdate = true;
-          it.button.material.color.set(eq ? 0x2b8fd9 : (owned ? 0xd9a92b : (P.coins >= it.c.price ? 0x2fbf6b : 0xa33a3a)));
+          it.button.material.color.set(eq ? 0x2b8fd9 : (owned ? 0xd9a92b : (locked ? 0xa33a3a : ((free || P.coins >= it.c.price) ? 0x2fbf6b : 0xa33a3a))));
         });
-        this.mirror.setAttribute('remote-monkey', { color: P.hex, hat: P.equipped.hat, scarf: P.equipped.scarf });
+        this.mirror.setAttribute('remote-monkey', { color: P.hex, hat: P.equipped.hat, scarf: P.equipped.scarf, badge: P.equipped.badge });
         this.drawWallet();
       },
 
@@ -2558,7 +2593,9 @@
       touch: function (i, h) {
         const c = this.items[i].c, P = window.JungleProfile; let kind = 'key';
         if (P.owned.indexOf(c.id) < 0) {
-          if (P.buy(c.id) === 'bought') this.say('BOUGHT ' + c.name + '!');
+          const r = P.buy(c.id);
+          if (r === 'bought') this.say((P.isAdmin() ? 'GOT ' : 'BOUGHT ') + c.name + '!');
+          else if (r === 'admin') { kind = 'bad'; this.say('ADMIN ONLY - UNLOCK ADMIN FIRST'); }
           else { kind = 'bad'; this.say('NEED ' + (c.price - P.coins) + ' MORE COINS'); }
         } else {
           P.toggleEquip(c.id);
@@ -2669,6 +2706,7 @@
         color: { type: 'color', default: '#956044' },
         hat: { default: '' },
         scarf: { default: '' },
+        badge: { default: '' },
         lion: { default: false },
         demo: { default: false }      // the shop mirror chats on its own so you can see the face animation
       },
@@ -2944,6 +2982,7 @@
         this.mouthG.position.z = -this.mR - .004;
         this.setCosmetic('hat', this.data.hat, 1.12, 1.1);
         this.setCosmetic('scarf', this.data.scarf, .76, .9);
+        this.setCosmetic('badge', this.data.badge, .5, 1);
       },
       update: function () { if (this.fur) this.applyLook(); }
     });
@@ -3227,7 +3266,7 @@
           if (!pid || (peer && pid === peer.id)) return;
           const name = String(data.n || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
           const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '';
-          const hat = cosFor('hat', data.h), scarf = cosFor('scarf', data.s);
+          const hat = cosFor('hat', data.h), scarf = cosFor('scarf', data.s), badge = cosFor('badge', data.b);
           positions.set(pid, data.p.slice());
           const cl = (Array.isArray(data.cl) && data.cl.length === 2 && data.cl.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) ? [data.cl[0], data.cl[1]] : null;
           const avatar = makeRemote(pid);
@@ -3236,9 +3275,9 @@
           else { avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]); avatar.object3D.rotation.y = Number(data.r) || 0; }
           if (name && avatar._name !== name) { avatar._name = name; drawTag(avatar, name); }
           else if (!avatar._name) { avatar._name = 'PLAYER'; drawTag(avatar, 'PLAYER'); }
-          applyLook(avatar, { color: hex || undefined, hat: hat, scarf: scarf, lion: state.mode === 'TAG' && pid === lionId });
+          applyLook(avatar, { color: hex || undefined, hat: hat, scarf: scarf, badge: badge, lion: state.mode === 'TAG' && pid === lionId });
           if (state.hosting) {          // the host passes everyone's movement on to the other players
-            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf, cl: cl || 0 };
+            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf, b: badge, cl: cl || 0 };
             connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } });
           }
         });
@@ -3258,7 +3297,7 @@
         syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
           const p = rig.object3D.position, r = bodyYaw(), P = window.JungleProfile;
-          const cj = window.JungleClimbing, packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf, cl: cj ? [Math.round(cj.x * 100) / 100, Math.round(cj.z * 100) / 100] : 0 };
+          const cj = window.JungleClimbing, packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf, b: P.equipped.badge, cl: cj ? [Math.round(cj.x * 100) / 100, Math.round(cj.z * 100) / 100] : 0 };
           if (state.hosting && peer) positions.set(peer.id, packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
         }, 100);
@@ -4051,7 +4090,7 @@
         // fur colour / hat / scarf / lion mane follow your profile
         const P = window.JungleProfile;
         if (P && P.equipped) {
-          const want = { color: P.hex, hat: P.equipped.hat || '', scarf: P.equipped.scarf || '', lion: !!window.JungleLionMe };
+          const want = { color: P.hex, hat: P.equipped.hat || '', scarf: P.equipped.scarf || '', badge: P.equipped.badge || '', lion: !!window.JungleLionMe };
           const diff = {}; let any = false;
           Object.keys(want).forEach(k => { if (this.look[k] !== want[k]) { this.look[k] = want[k]; diff[k] = want[k]; any = true; } });
           if (any) proxy.setAttribute('remote-monkey', diff);
@@ -4156,9 +4195,11 @@
       const inVR = () => !!(scene && scene.is('vr-mode'));
       const say = (m) => { A.msg = m; A.msgAt = performance.now(); changed(); };
 
+      if (A.unlocked && window.JungleProfile) window.JungleProfile.grant('diamond');   // already unlocked earlier
       A.unlock = function () {
         A.unlocked = true;
         try { localStorage.setItem(KEY, '1'); } catch (e) {}
+        if (window.JungleProfile) { window.JungleProfile.grant('diamond'); window.dispatchEvent(new CustomEvent('jvr-profile')); }
         changed();
       };
       A.toggle = function (force) {
