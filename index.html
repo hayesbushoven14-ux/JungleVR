@@ -5032,7 +5032,16 @@
 ================================================================== */
 window.JungleXmas = {
   END: new Date(2026, 11, 26, 0, 0, 0).getTime(),     // local time: Dec 26 2026, 12:00 AM
-  active: function () { return Date.now() < this.END; }
+  active: function () { return Date.now() < this.END; },
+  // whole calendar days from today until Dec 25 2026 (Dec 7 = 18, Dec 8 = 17 ...). It changes at local midnight.
+  daysLeft: function () {
+    const n = new Date(), today = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+    return Math.round((new Date(2026, 11, 25) - today) / 86400000);
+  },
+  label: function () {
+    const d = this.daysLeft();
+    return d > 1 ? d + ' DAYS UNTIL CHRISTMAS' : (d === 1 ? '1 DAY UNTIL CHRISTMAS' : (d === 0 ? "IT'S CHRISTMAS DAY!" : ''));
+  }
 };
 
 (function () {
@@ -5043,6 +5052,15 @@ window.JungleXmas = {
     p.textContent = '❄ Snowballs: in VR squeeze GRIP to pick one up, swing your arm and let go to throw · Desktop: hold G, release to throw';
     ov.appendChild(p);
   }
+  const hud = document.createElement('div');
+  hud.style.cssText = 'position:fixed;z-index:13;left:14px;top:158px;padding:10px 14px;border:2px solid #ff7b7b;border-radius:12px;background:#4a1414;color:#ffeaea;font-weight:800;display:none;pointer-events:none';
+  document.body.appendChild(hud);
+  function upd() {
+    const X = window.JungleXmas, lab = X.active() ? X.label() : '';
+    hud.style.display = lab ? 'block' : 'none';
+    if (lab) hud.textContent = '🎄 ' + lab;
+  }
+  upd(); setInterval(upd, 30000);
 })();
 
 /* ------------------------------------------------------------------
@@ -5348,6 +5366,18 @@ AFRAME.registerComponent('winter-world', {
       im.frustumCulled = false; grp.add(im);
     });
 
+    /* ---- countdown boards on the lobby wall (both sides of the computer) ---- */
+    this.cdSigns = []; this.cdKey = ''; this.cdAt = 0;
+    [-3.5, 3.5].forEach(function (x) {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+      const tx = new T.CanvasTexture(c); if (T.SRGBColorSpace) tx.colorSpace = T.SRGBColorSpace;
+      const m = new T.Mesh(new T.PlaneGeometry(2.2, 1.1), new T.MeshBasicMaterial({ map: tx, side: T.DoubleSide, toneMapped: false }));
+      const z = -12 - Math.sqrt(5.6 * 5.6 - x * x);
+      m.position.set(x, PY + 2.2, z); m.rotation.y = Math.atan2(-x, z + 12 > 0 ? 1 : -(z + 12));
+      grp.add(m); self.cdSigns.push({ canvas: c, tex: tx });
+    });
+    this.updateCountdown(true);
+
     /* ---- MERRY CHRISTMAS banner over the stairs doorway ---- */
     const cv = document.createElement('canvas'); cv.width = 1024; cv.height = 180;
     const g = cv.getContext('2d');
@@ -5358,6 +5388,29 @@ AFRAME.registerComponent('winter-world', {
     const tex = new T.CanvasTexture(cv); if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
     const sign = new T.Mesh(new T.PlaneGeometry(3.4, 0.6), new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide, toneMapped: false }));
     sign.position.set(0, PY + 3.05, -6.0); grp.add(sign);
+  },
+
+  updateCountdown: function (force) {
+    const lab = window.JungleXmas.label();
+    if (!force && lab === this.cdKey) return;
+    this.cdKey = lab;
+    const d = window.JungleXmas.daysLeft();
+    this.cdSigns.forEach(function (s) {
+      const g = s.canvas.getContext('2d');
+      g.fillStyle = '#0d3b22'; g.fillRect(0, 0, 512, 256);
+      g.strokeStyle = '#ff7b7b'; g.lineWidth = 12; g.strokeRect(6, 6, 500, 244);
+      g.strokeStyle = '#ffd36b'; g.lineWidth = 4; g.strokeRect(20, 20, 472, 216);
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      if (d > 0) {
+        g.fillStyle = '#ffd36b'; g.font = 'bold 40px Arial'; g.fillText('COUNTDOWN', 256, 62);
+        g.fillStyle = '#ffffff'; g.font = 'bold 120px Arial'; g.fillText(String(d), 256, 148);
+        g.fillStyle = '#ff9b9b'; g.font = 'bold 38px Arial'; g.fillText(d === 1 ? 'DAY UNTIL CHRISTMAS' : 'DAYS UNTIL CHRISTMAS', 256, 214);
+      } else {
+        g.fillStyle = '#ffffff'; g.font = 'bold 66px Arial'; g.fillText('MERRY', 256, 85);
+        g.fillStyle = '#ff9b9b'; g.font = 'bold 66px Arial'; g.fillText('CHRISTMAS!', 256, 165);
+      }
+      s.tex.needsUpdate = true;
+    });
   },
 
   /* ---- every frame ---- */
@@ -5382,6 +5435,7 @@ AFRAME.registerComponent('winter-world', {
       }
       m.instanceColor.needsUpdate = true;
     }
+    if (this.cdSigns && this.cdSigns.length && t - this.cdAt > 20) { this.cdAt = t; this.updateCountdown(false); }   // new day = new number
     if (this.deco && t - this.checkAt > 10) {                              // Dec 26 arrives while playing: remove the decorations
       this.checkAt = t;
       if (!window.JungleXmas.active()) {
@@ -5389,7 +5443,7 @@ AFRAME.registerComponent('winter-world', {
         this.deco.traverse(function (o) { if (o.geometry) o.geometry.dispose(); });
         const list = this.world && this.world.treeObstacles;
         if (list) this.obsAdded.forEach(function (o) { const i = list.indexOf(o); if (i >= 0) list.splice(i, 1); });
-        this.deco = null; this.bulbMesh = null; this.obsAdded = [];
+        this.deco = null; this.bulbMesh = null; this.obsAdded = []; this.cdSigns = [];
       }
     }
   }
