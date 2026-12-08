@@ -116,6 +116,9 @@
     <!-- Admin panel (only shows for players who unlocked admin on the computer) -->
     <a-entity id="adminPanel" admin-panel></a-entity>
 
+    <!-- Paintball mode: slingshot, paintballs and popping effects (only active in a PAINTBALL lobby) -->
+    <a-entity id="paintball" paintball-game></a-entity>
+
     <!-- Welcome prompt: pull either trigger to begin -->
     <a-entity id="welcomePrompt" position="0 2.2 4.5">
       <a-plane width="4.8" height="1.8" color="#123d2b" opacity="0.92"></a-plane>
@@ -2020,11 +2023,12 @@
           }
         });
         const bz = -0.34 + 4 * U;
-        addKey('opt1', 'OPTION 1', -0.68, bz, 0.32, 'opt');
-        addKey('opt2', 'OPTION 2', -0.34, bz, 0.32, 'opt');
-        addKey('opt3', 'OPTION 3', 0.00, bz, 0.32, 'opt');
-        addKey('delete', 'DELETE', 0.34, bz, 0.32, 'del');
-        addKey('enter', 'ENTER', 0.68, bz, 0.32, 'enter');
+        addKey('opt1', 'OPTION 1', -0.675, bz, 0.25, 'opt');
+        addKey('opt2', 'OPTION 2', -0.405, bz, 0.25, 'opt');
+        addKey('opt3', 'OPTION 3', -0.135, bz, 0.25, 'opt');
+        addKey('opt4', 'OPTION 4', 0.135, bz, 0.25, 'opt');
+        addKey('delete', 'DELETE', 0.405, bz, 0.25, 'del');
+        addKey('enter', 'ENTER', 0.675, bz, 0.25, 'enter');
         // Menu keys in two columns on the right side: [name, column, row]
         [['ROOM', 0, 0], ['NAME', 0, 1], ['COLOR', 0, 2], ['TURN', 0, 3], ['MIC', 0, 4],
          ['MODES', 1, 0], ['SHOP', 1, 1]].forEach(function (m) {
@@ -2160,7 +2164,7 @@
         g.textBaseline = 'middle';
 
         text('JUNGLEVR', 40, 58, 54, '#7cff9b', 'left');
-        text(net.connected ? ((net.mode === 'TAG' ? 'TAG' : (net.mode === 'CASUAL' ? 'CASUAL' : 'ROOM ' + net.room)) + '  -  ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
+        text(net.connected ? ((net.mode === 'TAG' ? 'TAG' : (net.mode === 'PAINT' ? 'PAINTBALL' : (net.mode === 'CASUAL' ? 'CASUAL' : 'ROOM ' + net.room))) + '  -  ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
                            : 'NOT IN A ROOM', W - 40, 58, 30, net.connected ? '#baffc9' : '#8fb59c', 'right');
         ['ROOM', 'NAME', 'COLOR', 'TURN', 'MODES', 'SHOP'].forEach(function (t, i) {
           const on = self.page === t;
@@ -2178,7 +2182,7 @@
           text('WELCOME, ' + P.name, 512, 200, 46, '#ffffff');
           text('COINS: ' + P.coins + '    NEXT +100 IN ' + P.fmtLeft(), 512, 252, 30, '#ffe14d');
           text('TOUCH THE KEYS WITH YOUR HANDS', 512, 296, 26, '#baffc9');
-          ['ROOM  -  JOIN OR CREATE A PRIVATE ROOM', 'MODES  -  CASUAL OR TAG LOBBY', 'NAME  -  CHOOSE YOUR NAME',
+          ['ROOM  -  JOIN OR CREATE A PRIVATE ROOM', 'MODES  -  CASUAL, TAG OR PAINTBALL', 'NAME  -  CHOOSE YOUR NAME',
            'COLOR  -  PICK YOUR FUR COLOR', 'TURN  -  SNAP OR SMOOTH TURNING', 'SHOP  -  YOUR COINS AND LOOKS']
             .forEach(function (s, i) { text(s, 150, 340 + i * 32, 26, '#ffffff', 'left'); });
         } else if (this.page === 'ROOM') {
@@ -2229,17 +2233,19 @@
           text('TURN SPEED: ' + P.turnSpeed + '    (NUMBER KEYS 1-9)', 512, 430, 34, '#ffffff');
           text('USE THE RIGHT THUMBSTICK TO TURN', 512, 480, 28, '#baffc9');
         } else if (this.page === 'MODES') {
-          text('CHOOSE A MODE', 512, 195, 36, '#9be8b4');
-          [['OPTION 1', 'CASUAL', 'HANG OUT AND EXPLORE', 'CASUAL'], ['OPTION 2', 'TAG', 'A RANDOM LION TAGS PLAYERS', 'TAG']]
+          text('CHOOSE A MODE', 512, 190, 34, '#9be8b4');
+          [['OPTION 1', 'CASUAL', 'HANG OUT AND EXPLORE', 'CASUAL'], ['OPTION 2', 'TAG', 'A RANDOM LION TAGS PLAYERS', 'TAG'],
+           ['OPTION 3', 'PAINTBALL', 'POP EVERYONE\'S BALLOONS', 'PAINT']]
             .forEach(function (m, i) {
-              const y = 262 + i * 78, on = net.connected && net.mode === m[3];
-              g.fillStyle = on ? '#7cff9b' : '#14513a'; self.rr(g, 110, y - 33, 804, 66, 12); g.fill();
-              text(m[0] + '   ' + m[1] + ' - ' + m[2], 140, y, 30, on ? '#08281c' : '#ffffff', 'left');
+              const y = 244 + i * 62, on = net.connected && net.mode === m[3];
+              g.fillStyle = on ? '#7cff9b' : '#14513a'; self.rr(g, 110, y - 27, 804, 54, 12); g.fill();
+              text(m[0] + '   ' + m[1] + ' - ' + m[2], 140, y, 28, on ? '#08281c' : '#ffffff', 'left');
             });
-          text(net.connected ? ('NOW IN ' + (net.mode || 'ROOM') + ' LOBBY - ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
-                             : 'YOU ARE NOT IN A LOBBY', 512, 410, 30, '#baffc9');
-          text('OPTION 3 = LEAVE LOBBY', 512, 455, 30, '#ffffff');
-          text('TAG: THE LION IS PICKED AT RANDOM. TOUCH SOMEONE TO PASS IT ON!', 512, 497, 21, '#ffe14d');
+          text(net.connected ? ('NOW IN ' + (net.mode === 'PAINT' ? 'PAINTBALL' : (net.mode || 'ROOM')) + ' LOBBY - ' + net.players + (net.players === 1 ? ' PLAYER' : ' PLAYERS'))
+                             : 'YOU ARE NOT IN A LOBBY', 512, 413, 28, '#baffc9');
+          text('OPTION 4 = LEAVE LOBBY', 512, 447, 28, '#ffffff');
+          text('TAG: THE LION IS PICKED AT RANDOM. TOUCH SOMEONE TO PASS IT ON!', 512, 483, 19, '#ffe14d');
+          text('PAINTBALL: 3 BALLOONS + A SLINGSHOT. LAST ONE STANDING WINS!', 512, 508, 19, '#ffe14d');
         } else if (this.page === 'SHOP') {
           text('YOUR WALLET', 512, 195, 34, '#9be8b4');
           text(P.coins + ' COINS', 512, 262, 76, '#ffe14d');
@@ -2347,12 +2353,14 @@
       option: function (n) {
         const P = window.JungleProfile;
         if (this.page === 'MODES') {
-          if (n === 3) {
+          if (n === 4) {
             if (this.net.connected && window.JungleNet) { window.JungleNet.leave(); return true; }
             this.say('YOU ARE NOT IN A LOBBY'); return false;
           }
-          if (window.JungleNet) window.JungleNet.enterMode(n === 1 ? 'CASUAL' : 'TAG');
-          this.say(n === 1 ? 'JOINING A CASUAL LOBBY...' : 'JOINING A TAG LOBBY...'); return true;
+          if (n > 4) { this.say('THAT OPTION IS NOT USED HERE'); return false; }
+          const md = n === 1 ? 'CASUAL' : (n === 2 ? 'TAG' : 'PAINT');
+          if (window.JungleNet) window.JungleNet.enterMode(md);
+          this.say(n === 1 ? 'JOINING A CASUAL LOBBY...' : (n === 2 ? 'JOINING A TAG LOBBY...' : 'JOINING A PAINTBALL LOBBY...')); return true;
         }
         if (this.page === 'SHOP') {
           if (n === 1) { P.unequip('hat'); this.say('HAT REMOVED'); return true; }
@@ -2996,6 +3004,11 @@
          CASUAL - lobbies CASUAL1..CASUAL5, just hang out.
          TAG    - lobbies TAG1..TAG5. When 2+ players are in, a random player
                   becomes the LION. Touch someone to make them the lion.
+         PAINT  - lobbies PAINT1..PAINT5. Everyone gets 3 balloons and a slingshot.
+                  Pop other players' balloons; when yours are gone you are out.
+                  Last one standing wins, then the round restarts. The host runs
+                  the rules (see the pb* functions); the paintball-game component
+                  (further down) draws the slingshot, paintballs and effects.
        Each lobby holds up to 8 players; if full you roll into the next one.
        Private rooms made with the ROOM menu are casual.
     ------------------------------------------------------------------ */
@@ -3006,6 +3019,10 @@
       const voiceCalls = new Map();
       const remotes = new Map();
       let lionId = '', tagTick = null, lastTagAt = 0, autoLobby = null;
+      // Paintball round state (the host decides it, everyone else just copies it)
+      // bal: player id -> bit mask of balloons still floating (bit 0,1,2)
+      const PB = { phase: 'wait', bal: {}, seen: {}, winner: '', wn: '', until: 0, round: 0, playStart: 0, hitUntil: 0, lastHit: {} };
+      let pbTimer = null;
       const positions = new Map();
       const scene = document.querySelector('a-scene');
       const rig = document.querySelector('#rig');
@@ -3051,7 +3068,8 @@
         const tagMesh = new T.Mesh(new T.PlaneGeometry(1.2, 0.3),
           new T.MeshBasicMaterial({ map: entity._tagTex, side: T.DoubleSide, toneMapped: false }));
         entity.appendChild(tag); tag.setObject3D('tag', tagMesh);
-        entity._name = ''; entity._look = {};
+        const balloons = document.createElement('a-entity'); balloons.setAttribute('pb-balloons', ''); entity.appendChild(balloons);   // paintball balloons (hidden unless playing)
+        entity._name = ''; entity._look = {}; entity._pbMask = 0;
         scene.appendChild(entity); remotes.set(id, entity); return entity;
       }
       // Only touch the avatar when something actually changed.
@@ -3078,6 +3096,8 @@
             if (!lionId) { msg = '🐒 TAG LOBBY · WAITING FOR PLAYERS'; plain = 'TAG LOBBY - WAITING FOR PLAYERS'; }
             else if (lionId === me) { msg = '🦁 YOU ARE THE LION! TAG SOMEONE'; plain = 'YOU ARE THE LION! TAG SOMEONE'; }
             else { msg = '🐒 TAG · RUN FROM THE LION'; plain = 'TAG - RUN FROM THE LION'; }
+          } else if (state.mode === 'PAINT') {
+            const h = pbHudText(); msg = h.msg; plain = h.plain;
           } else {
             const m = state.mode === 'CASUAL' ? 'CASUAL LOBBY' : 'ROOM ' + state.room;
             msg = '🌴 ' + m + ' · ' + state.players + (state.players === 1 ? ' PLAYER' : ' PLAYERS');
@@ -3086,7 +3106,7 @@
         }
         if (hud) {
           hud.style.display = msg ? 'block' : 'none'; hud.textContent = msg;
-          hud.style.background = (state.mode === 'TAG' && lionId && lionId === me) ? '#8b3d12' : '#4b2817';
+          hud.style.background = (state.mode === 'TAG' && lionId && lionId === me) ? '#8b3d12' : (state.mode === 'PAINT' ? '#1d3f73' : '#4b2817');
         }
         if (vr) vr.setAttribute('value', plain);
       }
@@ -3160,6 +3180,172 @@
         }, 180);
       }
 
+      /* ---- paintball mode ---- */
+      const pbMyMask = () => (peer && peer.id ? (PB.bal[peer.id] | 0) : 0);
+      const pbCount = (m) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
+      const pbAlive = () => Object.keys(PB.bal).filter(id => (PB.bal[id] | 0) > 0).length;
+      function pbReset() {
+        if (pbTimer) clearInterval(pbTimer); pbTimer = null;
+        PB.phase = 'wait'; PB.bal = {}; PB.seen = {}; PB.winner = ''; PB.wn = ''; PB.until = 0; PB.round = 0; PB.playStart = 0; PB.hitUntil = 0; PB.lastHit = {};
+        remotes.forEach(e => { e._pbMask = 0; });
+      }
+      function pbHudText() {
+        const me = pbMyMask(), left = pbAlive(), secs = Math.max(0, Math.ceil((PB.until - performance.now()) / 1000));
+        const joined = peer && peer.id && PB.bal[peer.id] !== undefined;
+        if (PB.phase === 'ready') return { msg: '🎈 PAINTBALL · GET READY ' + secs, plain: 'PAINTBALL - GET READY ' + secs };
+        if (PB.phase === 'play') {
+          if (me > 0) return { msg: '🎈 PAINTBALL · ' + '🎈'.repeat(pbCount(me)) + ' · ' + left + ' LEFT', plain: 'PAINTBALL - ' + pbCount(me) + ' BALLOONS - ' + left + ' LEFT' };
+          if (joined) return { msg: '💥 PAINTBALL · YOU ARE OUT · ' + left + ' LEFT', plain: 'PAINTBALL - YOU ARE OUT - ' + left + ' LEFT' };
+          return { msg: '🎈 PAINTBALL · WAITING FOR THE NEXT ROUND', plain: 'PAINTBALL - WAITING FOR THE NEXT ROUND' };
+        }
+        if (PB.phase === 'over') {
+          const w = PB.winner && peer && PB.winner === peer.id ? 'YOU WIN!' : (PB.winner ? (PB.wn || 'PLAYER') + ' WINS!' : 'NO WINNER');
+          return { msg: '🏆 PAINTBALL · ' + w, plain: 'PAINTBALL - ' + w };
+        }
+        return { msg: '🎈 PAINTBALL LOBBY · WAITING FOR PLAYERS (NEED 2)', plain: 'PAINTBALL LOBBY - NEED 2 PLAYERS' };
+      }
+      // Big message shown in front of your face (GET READY, GO, YOU WERE HIT, winner...)
+      function pbBanner() {
+        if (!state.connected || state.mode !== 'PAINT') return '';
+        const now = performance.now(), me = pbMyMask(), secs = Math.max(0, Math.ceil((PB.until - now) / 1000));
+        if (PB.phase === 'ready') return me > 0 ? 'GET READY!\n' + secs : '';
+        if (PB.phase === 'play') {
+          if (now - PB.playStart < 1300) return me > 0 ? 'GO!' : '';
+          if (now < PB.hitUntil) return me > 0 ? 'YOU WERE HIT!\n' + pbCount(me) + (pbCount(me) === 1 ? ' BALLOON LEFT' : ' BALLOONS LEFT') : 'YOU ARE OUT!';
+          return '';
+        }
+        if (PB.phase === 'over') {
+          const w = PB.winner && peer && PB.winner === peer.id ? 'YOU WIN!' : (PB.winner ? (PB.wn || 'PLAYER') + ' WINS!' : 'NO WINNER');
+          return w + '\nNEXT ROUND IN ' + secs;
+        }
+        return '';
+      }
+      // Everyone (host included) copies the round state the host publishes.
+      function pbApply(msg) {
+        if (['wait', 'ready', 'play', 'over'].indexOf(msg.phase) < 0) return;
+        const bal = {};
+        if (msg.bal && typeof msg.bal === 'object') {
+          Object.keys(msg.bal).slice(0, 16).forEach(k => {
+            const id = safeId(k), v = Number(msg.bal[k]);
+            if (id && Number.isInteger(v) && v >= 0 && v <= 7) bal[id] = v;
+          });
+        }
+        const prevPhase = PB.phase, prev = PB.seen, me = peer && peer.id, fx = window.JunglePaintFx, now = performance.now();
+        if (prevPhase === 'play' && msg.phase === 'play') {          // a balloon went pop
+          Object.keys(bal).forEach(id => {
+            const lost = (prev[id] | 0) & ~(bal[id] | 0);
+            if (!lost) return;
+            for (let i = 0; i < 3; i++) {
+              if (!(lost & (1 << i))) continue;
+              if (id === me) { PB.hitUntil = now + ((bal[id] | 0) === 0 ? 2800 : 1600); if (fx && fx.hitMe) fx.hitMe(); }
+              else { const e = remotes.get(id); if (e && fx && fx.popBalloon) fx.popBalloon(e, i); }
+            }
+          });
+        }
+        if (msg.phase === 'play' && prevPhase !== 'play') PB.playStart = now;
+        PB.phase = msg.phase; PB.bal = bal; PB.seen = Object.assign({}, bal); PB.round = Number(msg.round) | 0;   // seen = what we last showed, so the next update can tell which balloons popped
+        PB.winner = safeId(msg.winner); PB.wn = String(msg.wn || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+        PB.until = now + Math.max(0, Math.min(10000, Number(msg.ms) || 0));
+        remotes.forEach((e, id) => { e._pbMask = state.mode === 'PAINT' ? (bal[id] | 0) : 0; });
+        updateTagHud();
+      }
+      // Host only: tell everyone (and ourselves) the current round state.
+      function pbPublish() {
+        if (!state.hosting) return;
+        const me = peer && peer.id;
+        const wn = PB.winner ? (PB.winner === me ? window.JungleProfile.name : ((remotes.get(PB.winner) || {})._name || 'PLAYER')) : '';
+        const msg = { type: 'pb-state', phase: PB.phase, bal: Object.assign({}, PB.bal), winner: PB.winner, wn: wn,
+                      ms: Math.max(0, Math.round(PB.until - performance.now())), round: PB.round };
+        connections.slice().forEach(c => { if (c.open) { try { c.send(msg); } catch (e) {} } });
+        pbApply(msg);
+      }
+      function pbStartRound(list) {
+        PB.round++; PB.phase = 'ready'; PB.until = performance.now() + 4000; PB.winner = ''; PB.bal = {};
+        list.forEach(id => { PB.bal[id] = 7; });                     // 3 balloons each
+      }
+      function pbEndRound(winner) { PB.phase = 'over'; PB.winner = winner || ''; PB.until = performance.now() + 6000; }
+      // Host only: the round rules. Runs every 250 ms and after every hit / join / leave.
+      function pbHostStep(force) {
+        if (!state.hosting || state.mode !== 'PAINT' || !peer || !peer.id) return;
+        const now = performance.now(), list = players(); let changed = !!force;
+        Object.keys(PB.bal).forEach(id => { if (list.indexOf(id) < 0) { delete PB.bal[id]; changed = true; } });   // left the lobby
+        if (PB.phase === 'ready') {
+          list.forEach(id => { if (PB.bal[id] === undefined) { PB.bal[id] = 7; changed = true; } });               // joined during the countdown
+          if (list.length < 2) { PB.phase = 'wait'; PB.bal = {}; changed = true; }
+          else if (now >= PB.until) { PB.phase = 'play'; changed = true; }
+        } else if (PB.phase === 'play') {
+          const alive = list.filter(id => (PB.bal[id] | 0) > 0);
+          if (alive.length <= 1) { pbEndRound(alive[0]); changed = true; }                                         // last one standing wins
+        } else if (PB.phase === 'over') {
+          if (now >= PB.until) {
+            if (list.length >= 2) pbStartRound(list); else { PB.phase = 'wait'; PB.bal = {}; PB.winner = ''; }       // the round restarts
+            changed = true;
+          }
+        } else if (list.length >= 2) { pbStartRound(list); changed = true; }
+        if (changed) pbPublish();
+      }
+      function pbStartHost() {
+        if (pbTimer) clearInterval(pbTimer);
+        pbTimer = setInterval(() => pbHostStep(false), 250);
+        pbHostStep(true);
+      }
+      // Host only: a player says they popped balloon `idx` of `targetId`.
+      function pbHostHit(shooterId, targetId, idx) {
+        if (!state.hosting || state.mode !== 'PAINT' || PB.phase !== 'play' || !peer) return;
+        targetId = safeId(targetId); idx = Number(idx);
+        if (!targetId || targetId === shooterId || !Number.isInteger(idx) || idx < 0 || idx > 2) return;
+        if ((PB.bal[shooterId] | 0) <= 0) return;                    // players who are out cannot pop anything
+        const bit = 1 << idx;
+        if (!((PB.bal[targetId] | 0) & bit)) return;                 // that balloon is already gone
+        const now = performance.now();
+        if (PB.lastHit[shooterId] && now - PB.lastHit[shooterId] < 120) return;
+        const sp = shooterId === peer.id ? [rig.object3D.position.x, rig.object3D.position.y, rig.object3D.position.z] : positions.get(shooterId);
+        const tp = targetId === peer.id ? [rig.object3D.position.x, rig.object3D.position.y, rig.object3D.position.z] : positions.get(targetId);
+        if (sp && tp) { const dx = sp[0] - tp[0], dy = sp[1] - tp[1], dz = sp[2] - tp[2]; if (dx * dx + dy * dy + dz * dz > 90 * 90) return; }
+        PB.lastHit[shooterId] = now;
+        PB.bal[targetId] &= ~bit;
+        pbHostStep(true);                                            // checks for a winner straight away, then publishes
+      }
+      // Other players' paintballs (just for show: hits are judged by the shooter).
+      function pbHandleShot(conn, data) {
+        if (state.mode !== 'PAINT' || PB.phase !== 'play') return;
+        if (!Array.isArray(data.p) || data.p.length !== 3 || !Array.isArray(data.v) || data.v.length !== 3) return;
+        if (!data.p.concat(data.v).every(n => Number.isFinite(n) && Math.abs(n) < 5000)) return;
+        if (Math.hypot(data.v[0], data.v[1], data.v[2]) > 60) return;
+        const hex = /^#[0-9a-f]{6}$/i.test(String(data.c || '')) ? String(data.c) : '#ffffff', now = performance.now();
+        if (state.hosting) { if (conn._lastShot && now - conn._lastShot < 150) return; conn._lastShot = now; }
+        const id = state.hosting ? conn.peer : safeId(data.id);
+        if (!id || (peer && id === peer.id)) return;
+        const fx = window.JunglePaintFx; if (fx && fx.remoteShot) fx.remoteShot(data.p, data.v, hex);
+        if (state.hosting) {
+          const out = { type: 'pb-shot', id: id, p: data.p.slice(), v: data.v.slice(), c: hex };
+          connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } });
+        }
+      }
+      const paint = {
+        active: () => !!(state.connected && state.mode === 'PAINT'),
+        showSling: () => !!(state.connected && state.mode === 'PAINT' && (PB.phase === 'ready' || PB.phase === 'play') && pbMyMask() > 0),
+        canShoot: () => !!(state.connected && state.mode === 'PAINT' && PB.phase === 'play' && pbMyMask() > 0),
+        banner: pbBanner,
+        // players you can aim at: their avatar and which balloons are still up
+        targets: () => {
+          const out = [];
+          if (!state.connected || state.mode !== 'PAINT' || PB.phase !== 'play') return out;
+          const me = peer && peer.id;
+          remotes.forEach((entity, id) => { const m = PB.bal[id] | 0; if (m && id !== me) out.push({ id: id, entity: entity, mask: m }); });
+          return out;
+        },
+        sendShot: (p, v, hex) => {
+          const msg = { type: 'pb-shot', id: peer ? peer.id : '', p: p, v: v, c: hex };
+          connections.slice().forEach(c => { if (c.open) { try { c.send(msg); } catch (e) {} } });
+        },
+        sendHit: (id, idx) => {
+          if (state.hosting) { pbHostHit(peer.id, id, idx); return; }
+          connections.slice().forEach(c => { if (c.open) { try { c.send({ type: 'pb-hit', target: id, idx: idx }); } catch (e) {} } });
+        }
+      };
+      setInterval(() => { if (state.connected && state.mode === 'PAINT') updateTagHud(); }, 250);   // countdown text
+
       /* ---- voice chat ---- */
       function updateMicButton() {
         const b = document.getElementById('micToggle');
@@ -3214,9 +3400,10 @@
         removeRemote(conn.peer);
         if (state.hosting) {
           connections.forEach(c => { if (c.open) { try { c.send({ type: 'left', id: conn.peer }); } catch (e) {} } });
-          ensureLion(); status();
+          ensureLion(); if (state.mode === 'PAINT') pbHostStep(true); status();
         } else if (connections.length === 0) {
           remotes.forEach((e, id) => removeRemote(id));
+          pbReset();
           lionId = ''; state.connected = false; state.room = ''; state.mode = '';
           showLion(); status('THE HOST LEFT THE ROOM');
         } else status();
@@ -3236,15 +3423,18 @@
           if (!connections.includes(conn)) connections.push(conn);
           if (!state.hosting) { state.connected = true; state.room = room; }
           if (state.hosting) { try { conn.send({ type: 'mode', mode: state.mode }); } catch (e) {} }
-          status(state.mode === 'TAG' ? 'JOINED TAG LOBBY ' + room : (state.mode === 'CASUAL' ? 'JOINED CASUAL LOBBY ' + room : 'CONNECTED TO ROOM ' + room));
+          status(state.mode === 'TAG' ? 'JOINED TAG LOBBY ' + room : (state.mode === 'PAINT' ? 'JOINED PAINTBALL LOBBY ' + room : (state.mode === 'CASUAL' ? 'JOINED CASUAL LOBBY ' + room : 'CONNECTED TO ROOM ' + room)));
           if (micEnabled) startVoiceCall(conn.peer);
           startTagChecks();
-          if (state.hosting) ensureLion();
+          if (state.hosting) { ensureLion(); if (state.mode === 'PAINT') pbHostStep(true); }
         });
         conn.on('data', data => {
           // Never trust data from other players: check everything.
           if (!data || typeof data !== 'object') return;
-          if (data.type === 'mode') { if (!state.hosting) { state.mode = data.mode === 'TAG' ? 'TAG' : 'CASUAL'; status(); showLion(); } return; }
+          if (data.type === 'mode') { if (!state.hosting) { state.mode = (data.mode === 'TAG' || data.mode === 'PAINT') ? data.mode : 'CASUAL'; status(); showLion(); } return; }
+          if (data.type === 'pb-state') { if (!state.hosting && state.mode === 'PAINT') pbApply(data); return; }          // paintball: the host's round state
+          if (data.type === 'pb-hit') { if (state.hosting) pbHostHit(conn.peer, data.target, data.idx); return; }
+          if (data.type === 'pb-shot') { pbHandleShot(conn, data); return; }
           if (data.type === 'full') { if (!state.hosting) { conn._dead = true; nextLobby(); } return; }
           if (data.type === 'tag-state') {
             if (state.hosting || state.mode !== 'TAG') return;
@@ -3270,6 +3460,7 @@
           positions.set(pid, data.p.slice());
           const cl = (Array.isArray(data.cl) && data.cl.length === 2 && data.cl.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) ? [data.cl[0], data.cl[1]] : null;
           const avatar = makeRemote(pid);
+          avatar._pbMask = state.mode === 'PAINT' ? (PB.bal[pid] | 0) : 0;
           const mk = avatar.components && avatar.components['remote-monkey'];
           if (mk && mk.setTarget) mk.setTarget(data.p[0], data.p[1], data.p[2], Number(data.r) || 0, cl);
           else { avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]); avatar.object3D.rotation.y = Number(data.r) || 0; }
@@ -3319,6 +3510,7 @@
           status(autoLobby ? 'YOU STARTED ' + state.mode + ' LOBBY ' + room : 'ROOM ' + room + ' READY - SHARE THE CODE');
           positions.set(me.id, [rig.object3D.position.x, rig.object3D.position.y, rig.object3D.position.z]);
           beginSync(); startTagChecks(); ensureLion();
+          if (state.mode === 'PAINT') pbStartHost();
         });
         me.on('connection', conn => {
           if (peer !== me) return;
@@ -3369,7 +3561,7 @@
       function leave() { autoLobby = null; cleanup(); status('YOU LEFT THE ROOM'); }
       function cleanup() {
         if (syncTimer) clearInterval(syncTimer); syncTimer = null;
-        if (tagTick) clearInterval(tagTick); tagTick = null; lionId = ''; positions.clear();
+        if (tagTick) clearInterval(tagTick); tagTick = null; lionId = ''; positions.clear(); pbReset();
         if (joinTimer) clearTimeout(joinTimer); joinTimer = null;
         const old = peer; peer = null;                       // so late events from the old peer are ignored
         connections.forEach(c => { c._dead = true; try { c.close(); } catch (e) {} }); connections = [];
@@ -3385,9 +3577,269 @@
         create: (c) => { autoLobby = null; create(c); },
         join: (c) => { autoLobby = null; join(c, false); },
         enter: (c) => { autoLobby = null; join(c, true); },
-        enterMode: (m) => enterLobby(m === 'TAG' ? 'TAG' : 'CASUAL', 1),
-        leave, cleanup, state, toggleMic, micOn: () => micEnabled, listPlayers, adminSetLion
+        enterMode: (m) => enterLobby(m === 'TAG' ? 'TAG' : (m === 'PAINT' ? 'PAINT' : 'CASUAL'), 1),
+        leave, cleanup, state, toggleMic, micOn: () => micEnabled, listPlayers, adminSetLion, paint
       };
+    })();
+
+    /* ------------------------------------------------------------------
+       PAINTBALL visuals + slingshot (the rules live in JungleNet above).
+       - pb-balloons: the 3 balloons floating over every other player's head.
+       - paintball-game: your slingshot, paintballs in flight, pop effects, sounds.
+       VR: the slingshot is in your RIGHT hand. Hold the LEFT trigger to grab the
+           band, pull your left hand back, and let go of the trigger to fire.
+       Desktop preview: click (or press F) to shoot where you are looking.
+    ------------------------------------------------------------------ */
+    (function () {
+      const BAL = [[-0.34, 2.65, 0.04], [0.34, 2.65, -0.04], [0, 2.95, 0.0]];   // balloon centres, in the avatar's own space (feet = 0)
+      const BAL_COL = [0xff4d6d, 0x3b9cff, 0xffd23f];
+      const ANCHOR_Y = 1.86;                                                    // top of the head: where the strings tie on
+      const HIT_R = 0.42;                                                       // how close a paintball must pass to pop a balloon
+
+      AFRAME.registerComponent('pb-balloons', {
+        init: function () {
+          const T = AFRAME.THREE, root = this.el.object3D; this.items = [];
+          const sphereGeo = new T.SphereGeometry(0.24, 12, 10), knotGeo = new T.ConeGeometry(0.045, 0.08, 6);
+          const stringGeo = new T.CylinderGeometry(0.006, 0.006, 1, 4); stringGeo.translate(0, 0.5, 0);
+          const stringMat = new T.MeshBasicMaterial({ color: 0xf2f2f2 }), up = new T.Vector3(0, 1, 0);
+          BAL.forEach(function (b, i) {
+            const mat = new T.MeshLambertMaterial({ color: BAL_COL[i], emissive: BAL_COL[i], emissiveIntensity: 0.3 });
+            const g = new T.Group(); g.position.set(b[0], b[1], b[2]);
+            const body = new T.Mesh(sphereGeo, mat); body.scale.set(1, 1.25, 1); g.add(body);
+            const knot = new T.Mesh(knotGeo, mat); knot.position.y = -0.31; knot.rotation.x = Math.PI; g.add(knot);
+            const a = new T.Vector3(0, ANCHOR_Y, 0), d = new T.Vector3(b[0], b[1] - 0.34, b[2]).sub(a), len = d.length();
+            const str = new T.Mesh(stringGeo, stringMat);
+            str.position.copy(a); str.scale.set(1, len, 1); str.quaternion.setFromUnitVectors(up, d.normalize());
+            g.visible = false; str.visible = false; root.add(g); root.add(str);
+            this.items.push({ g: g, str: str, i: i });
+          }, this);
+        },
+        tick: function (time) {
+          const p = this.el.parentNode, m = (p && p._pbMask) | 0;
+          for (let k = 0; k < this.items.length; k++) {
+            const it = this.items[k], on = !!(m & (1 << it.i));
+            if (it.g.visible !== on) { it.g.visible = on; it.str.visible = on; }
+            if (on) it.g.position.y = BAL[it.i][1] + Math.sin(time / 650 + it.i * 2.1) * 0.035;
+          }
+        }
+      });
+
+      AFRAME.registerComponent('paintball-game', {
+        init: function () {
+          const T = AFRAME.THREE, self = this;
+          this.balls = []; this.parts = []; this.matCache = {}; this.ac = null;
+          this.ballGeo = new T.SphereGeometry(0.055, 8, 6); this.partGeo = new T.SphereGeometry(0.035, 6, 5);
+          this.v1 = new T.Vector3(); this.v2 = new T.Vector3(); this.v3 = new T.Vector3(); this.v4 = new T.Vector3(); this.v5 = new T.Vector3();
+          this.q = new T.Quaternion();
+          this.pulling = false; this.lastShot = 0; this.hintText = ''; this.hintUntil = 0; this.lastMsg = null; this.md = null;
+          this.rig = document.getElementById('rig'); this.head = document.getElementById('head');
+          this.left = document.getElementById('leftHand'); this.right = document.getElementById('rightHand');
+
+          /* ---- the slingshot (rides in the right hand) ---- */
+          this.TIP_L = new T.Vector3(-0.052, 0.159, -0.03); this.TIP_R = new T.Vector3(0.052, 0.159, -0.03);
+          this.FORK = new T.Vector3(0, 0.159, -0.03); this.REST = new T.Vector3(0, 0.12, -0.03);
+          const sling = this.sling = new T.Group(); sling.visible = false;
+          const wood = new T.MeshLambertMaterial({ color: 0x8a5a30, flatShading: true });
+          const handle = new T.Mesh(new T.CylinderGeometry(0.016, 0.02, 0.15, 8), wood); handle.position.set(0, 0, -0.03); sling.add(handle);
+          const prongGeo = new T.CylinderGeometry(0.011, 0.016, 0.1, 6);
+          [-1, 1].forEach(function (s) {
+            const p = new T.Mesh(prongGeo, wood); p.position.set(s * 0.028, 0.115, -0.03); p.rotation.z = -s * 0.5; sling.add(p);
+          });
+          const bandGeo = new T.CylinderGeometry(0.004, 0.004, 1, 4); bandGeo.translate(0, 0.5, 0);
+          const bandMat = new T.MeshBasicMaterial({ color: 0xffd23f });
+          this.bandL = new T.Mesh(bandGeo, bandMat); this.bandR = new T.Mesh(bandGeo, bandMat); sling.add(this.bandL); sling.add(this.bandR);
+          this.pouchBall = new T.Mesh(this.ballGeo, this.mat(window.JungleProfile ? window.JungleProfile.hex : '#ffffff')); sling.add(this.pouchBall);
+          if (this.right) this.right.object3D.add(sling);
+
+          /* ---- the message in front of your face ---- */
+          this.text = document.createElement('a-text');
+          this.text.setAttribute('align', 'center'); this.text.setAttribute('color', '#ffe14d');
+          this.text.setAttribute('width', '2.8'); this.text.setAttribute('position', '0 0.2 -1'); this.text.setAttribute('value', '');
+          if (this.head) this.head.appendChild(this.text);
+
+          /* ---- controls ---- */
+          const P = function () { return window.JungleNet && window.JungleNet.paint; };
+          this.onLDown = function () {
+            const p = P(); if (!p) return;
+            if (p.canShoot()) self.pulling = true;
+            else if (p.showSling()) self.hint('WAIT FOR GO!');
+          };
+          this.onLUp = function () {
+            if (!self.pulling) return;
+            self.pulling = false;
+            const p = P(); if (p && p.canShoot()) self.fireVR();
+          };
+          if (this.left) { this.left.addEventListener('triggerdown', this.onLDown); this.left.addEventListener('triggerup', this.onLUp); }
+          this.onKey = function (e) {
+            if (e.code !== 'KeyF' || e.repeat) return;
+            const tag = e.target && e.target.tagName; if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+            const l = document.getElementById('lobbyPanel'); if (l && l.classList.contains('show')) return;
+            self.fireDesktop();
+          };
+          this.onMouseDown = function (e) { if (e.button === 0 && e.target && e.target.tagName === 'CANVAS') self.md = { x: e.clientX, y: e.clientY, t: performance.now() }; };
+          this.onMouseUp = function (e) {
+            const md = self.md; self.md = null;
+            if (md && e.button === 0 && Math.hypot(e.clientX - md.x, e.clientY - md.y) < 6 && performance.now() - md.t < 400) self.fireDesktop();   // a click, not a look-around drag
+          };
+          window.addEventListener('keydown', this.onKey);
+          window.addEventListener('mousedown', this.onMouseDown);
+          window.addEventListener('mouseup', this.onMouseUp);
+
+          /* ---- hooks the network code calls ---- */
+          window.JunglePaintFx = {
+            popBalloon: function (entity, i) {
+              self.v4.set(BAL[i][0], BAL[i][1], BAL[i][2]); entity.object3D.localToWorld(self.v4);
+              self.spawnParts(self.v4, BAL_COL[i], 18, 3.4); self.audio('pop');
+            },
+            hitMe: function () { self.audio('hit'); },
+            remoteShot: function (p, v, hex) {
+              self.spawnBall(self.v1.set(p[0], p[1], p[2]), self.v2.set(v[0], v[1], v[2]), hex, false);
+            }
+          };
+        },
+        remove: function () {
+          if (this.left) { this.left.removeEventListener('triggerdown', this.onLDown); this.left.removeEventListener('triggerup', this.onLUp); }
+          window.removeEventListener('keydown', this.onKey);
+          window.removeEventListener('mousedown', this.onMouseDown);
+          window.removeEventListener('mouseup', this.onMouseUp);
+          if (window.JunglePaintFx) window.JunglePaintFx = null;
+        },
+
+        mat: function (c) {
+          const k = String(c); if (!this.matCache[k]) this.matCache[k] = new AFRAME.THREE.MeshBasicMaterial({ color: c });
+          return this.matCache[k];
+        },
+        hint: function (t) { this.hintText = t; this.hintUntil = performance.now() + 1800; },
+
+        /* ---- shooting ---- */
+        fireVR: function () {
+          this.left.object3D.getWorldPosition(this.v1);                 // the band is in your left hand
+          this.sling.localToWorld(this.v2.copy(this.FORK));             // the fork of the slingshot
+          this.v3.copy(this.v2).sub(this.v1); const pull = this.v3.length();
+          if (pull < 0.12) { this.hint('PULL BACK FURTHER, THEN LET GO'); return; }
+          this.v3.normalize().multiplyScalar(Math.min(26, Math.max(10, pull * 38)));
+          this.shoot(this.v2, this.v3);
+        },
+        fireDesktop: function () {
+          const p = window.JungleNet && window.JungleNet.paint;
+          if (!p || !p.canShoot() || !this.head || this.el.sceneEl.is('vr-mode')) return;
+          this.head.object3D.getWorldPosition(this.v1); this.head.object3D.getWorldQuaternion(this.q);
+          this.v2.set(0, 0, -1).applyQuaternion(this.q);
+          this.v1.addScaledVector(this.v2, 0.5); this.v1.y -= 0.1;
+          this.v3.copy(this.v2).multiplyScalar(24);
+          this.shoot(this.v1, this.v3);
+        },
+        shoot: function (origin, vel) {
+          const now = performance.now(), p = window.JungleNet && window.JungleNet.paint;
+          if (!p || !p.canShoot() || now - this.lastShot < 400) return;
+          this.lastShot = now;
+          const hex = window.JungleProfile ? window.JungleProfile.hex : '#ffffff', r = function (n) { return Math.round(n * 1000) / 1000; };
+          this.spawnBall(origin, vel, hex, true);
+          p.sendShot([r(origin.x), r(origin.y), r(origin.z)], [r(vel.x), r(vel.y), r(vel.z)], hex);
+          this.audio('shoot');
+        },
+        spawnBall: function (pos, vel, hex, mine) {
+          if (this.balls.length > 60) return;
+          const mesh = new AFRAME.THREE.Mesh(this.ballGeo, this.mat(hex)); mesh.position.copy(pos);
+          this.el.sceneEl.object3D.add(mesh);
+          this.balls.push({ mesh: mesh, pos: pos.clone(), vel: vel.clone(), t: 0, mine: mine, color: hex });
+        },
+        spawnParts: function (pos, color, n, speed) {
+          const T = AFRAME.THREE, scene = this.el.sceneEl.object3D;
+          for (let i = 0; i < n && this.parts.length < 220; i++) {
+            const mesh = new T.Mesh(this.partGeo, this.mat(color)); mesh.position.copy(pos); scene.add(mesh);
+            const a = Math.random() * 6.283, k = speed * (0.4 + Math.random() * 0.6);
+            this.parts.push({ mesh: mesh, vel: new T.Vector3(Math.cos(a) * k, Math.random() * speed * 0.8 + 0.5, Math.sin(a) * k), t: 0, life: 0.5 + Math.random() * 0.4 });
+          }
+        },
+
+        /* ---- every frame ---- */
+        tick: function (time, dtMs) {
+          const dt = Math.min((dtMs || 16) / 1000, 0.05), now = performance.now();
+          const P = window.JungleNet && window.JungleNet.paint;
+          const show = !!(P && P.showSling());
+          if (this.sling.visible !== show) this.sling.visible = show;
+          if (!show) this.pulling = false;
+          if (show) this.updateSling();
+          this.stepBalls(dt, P);
+          this.stepParts(dt);
+          const msg = now < this.hintUntil ? this.hintText : (P ? P.banner() : '');
+          if (msg !== this.lastMsg) { this.lastMsg = msg; this.text.setAttribute('value', msg); }
+        },
+        placeBand: function (mesh, a, b) {
+          const d = this.v5.copy(b).sub(a), len = d.length() || 0.001;
+          mesh.position.copy(a); mesh.scale.set(1, len, 1); mesh.quaternion.setFromUnitVectors(this.v4.set(0, 1, 0), d.normalize());
+        },
+        updateSling: function () {
+          const pouch = this.v3;
+          if (this.pulling && this.left) {
+            this.left.object3D.getWorldPosition(pouch); this.sling.worldToLocal(pouch);
+            if (pouch.length() > 0.9) pouch.setLength(0.9);
+          } else pouch.copy(this.REST);
+          this.placeBand(this.bandL, this.TIP_L, pouch); this.placeBand(this.bandR, this.TIP_R, pouch);
+          this.pouchBall.position.copy(pouch);
+          const hex = window.JungleProfile ? window.JungleProfile.hex : '#ffffff';
+          if (this.pouchBall.userData.hex !== hex) { this.pouchBall.userData.hex = hex; this.pouchBall.material = this.mat(hex); }
+        },
+        stepBalls: function (dt, P) {
+          const scene = this.el.sceneEl.object3D, gm = this.rig && this.rig.components['gorilla-move'];
+          const targets = P ? P.targets() : [], prev = this.v1, seg = this.v2, c = this.v4, w = this.v5, cp = this.v3;
+          for (let i = this.balls.length - 1; i >= 0; i--) {
+            const b = this.balls[i];
+            b.t += dt; prev.copy(b.pos);
+            b.vel.y -= 6 * dt; b.pos.addScaledVector(b.vel, dt); b.mesh.position.copy(b.pos);
+            let dead = b.t > 4;
+            if (!dead && b.mine && targets.length) {
+              seg.copy(b.pos).sub(prev); const L2 = seg.lengthSq();
+              for (let k = 0; k < targets.length && !dead; k++) {
+                const t = targets[k];
+                for (let j = 0; j < 3 && !dead; j++) {
+                  if (!(t.mask & (1 << j))) continue;
+                  c.set(BAL[j][0], BAL[j][1], BAL[j][2]); t.entity.object3D.localToWorld(c);
+                  let u = L2 > 0 ? w.copy(c).sub(prev).dot(seg) / L2 : 0; u = Math.max(0, Math.min(1, u));
+                  cp.copy(prev).addScaledVector(seg, u);
+                  if (cp.distanceToSquared(c) < HIT_R * HIT_R) {
+                    P.sendHit(t.id, j); this.spawnParts(c, b.color, 6, 2); dead = true;
+                  }
+                }
+              }
+            }
+            if (!dead && gm && gm.floorHeightAt && b.pos.y < gm.floorHeightAt(b.pos.x, b.pos.z)) { this.spawnParts(b.pos, b.color, 6, 2); dead = true; }
+            if (dead) { scene.remove(b.mesh); this.balls.splice(i, 1); }
+          }
+        },
+        stepParts: function (dt) {
+          const scene = this.el.sceneEl.object3D;
+          for (let i = this.parts.length - 1; i >= 0; i--) {
+            const p = this.parts[i];
+            p.t += dt; p.vel.y -= 9 * dt; p.mesh.position.addScaledVector(p.vel, dt);
+            p.mesh.scale.setScalar(Math.max(0.05, 1 - p.t / p.life));
+            if (p.t >= p.life) { scene.remove(p.mesh); this.parts.splice(i, 1); }
+          }
+        },
+
+        /* ---- tiny sound effects ---- */
+        audio: function (kind) {
+          try {
+            const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+            if (!this.ac) this.ac = new AC();
+            const ac = this.ac; if (ac.state === 'suspended') ac.resume();
+            const t = ac.currentTime, g = ac.createGain(); g.connect(ac.destination);
+            if (kind === 'pop') {
+              const len = Math.floor(ac.sampleRate * 0.14), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+              for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+              const src = ac.createBufferSource(); src.buffer = buf;
+              const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+              g.gain.setValueAtTime(0.4, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+              src.connect(hp); hp.connect(g); src.start(t);
+            } else {
+              const o = ac.createOscillator(); o.connect(g);
+              if (kind === 'shoot') { o.type = 'triangle'; o.frequency.setValueAtTime(560, t); o.frequency.exponentialRampToValueAtTime(170, t + 0.13); g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15); o.start(t); o.stop(t + 0.16); }
+              else { o.type = 'square'; o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(80, t + 0.25); g.gain.setValueAtTime(0.1, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.27); o.start(t); o.stop(t + 0.28); }
+            }
+          } catch (e) { /* sound is optional */ }
+        }
+      });
     })();
 
     /* ------------------------------------------------------------------
