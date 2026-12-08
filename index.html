@@ -99,14 +99,17 @@
     <a-entity light="type: directional; color: #ffe8bd; intensity: 0.85" position="90 100 -120"></a-entity>
 
     <!-- Player rig: starts on the treehouse lobby deck -->
-    <a-entity id="rig" position="0 6.25 -9.2" gorilla-move gorilla-turn monkey-arms>
+    <a-entity id="rig" position="0 6.25 -9.2" gorilla-move gorilla-turn monkey-arms long-arms>
+      <!-- vrBody lowers your view in VR; the "reach" wrappers make your arms longer -->
+      <a-entity id="vrBody">
       <!-- In VR, the headset supplies its own floor-relative head height. Do not add 1.6m again. -->
       <a-entity id="head" camera look-controls position="0 0 0">
         <!-- Small status text (mode / lion) that you can read inside the headset -->
         <a-text id="vrHud" value="" align="center" color="#ffe14d" width="1.5" position="0 -0.36 -1"></a-text>
       </a-entity>
-      <a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #956044"></a-entity>
-      <a-entity id="rightHand" oculus-touch-controls="hand: right; model: false" gorilla-hand="color: #956044"></a-entity>
+      <a-entity id="leftReach"><a-entity id="leftHand"  oculus-touch-controls="hand: left; model: false"  gorilla-hand="color: #956044"></a-entity></a-entity>
+      <a-entity id="rightReach"><a-entity id="rightHand" oculus-touch-controls="hand: right; model: false" gorilla-hand="color: #956044"></a-entity></a-entity>
+      </a-entity>
     </a-entity>
 
     <!-- The treehouse computer: touch the keys with your hands (built by the gt-computer component) -->
@@ -1031,6 +1034,59 @@
         this.el.removeEventListener('triggerup', this.onTriggerUp);
         this.el.removeEventListener('gripdown', this.onGripDown);
         this.el.removeEventListener('gripup', this.onGripUp);
+      }
+    });
+
+    /* ------------------------------------------------------------------
+       long-arms (VR only): puts your eyes closer to the ground and makes
+       your arms longer. Change the two numbers below to tune the feel.
+       Click BOTH thumbsticks to re-measure your height.
+    ------------------------------------------------------------------ */
+    AFRAME.registerComponent('long-arms', {
+      schema: {
+        eyeHeight: { default: 1.15 },   // how high your eyes are in game (metres). Lower = closer to the ground
+        reach: { default: 1.6 }         // arm length. 1 = your real arms, 2 = twice as long
+      },
+      init: function () {
+        const T = AFRAME.THREE;
+        this.body = this.el.querySelector('#vrBody');
+        this.head = this.el.querySelector('#head');
+        this.hands = [this.el.querySelector('#leftHand'), this.el.querySelector('#rightHand')];
+        this.wraps = [this.el.querySelector('#leftReach'), this.el.querySelector('#rightReach')];
+        this.shoulder = new T.Vector3(); this.euler = new T.Euler(0, 0, 0, 'YXZ'); this.up = new T.Vector3(0, 1, 0);
+        this.drop = 0; this.wait = 1; this.stick = [false, false];
+        this.hands.forEach((h, i) => {
+          h.addEventListener('thumbstickdown', () => { this.stick[i] = true; if (this.stick[0] && this.stick[1]) this.wait = 0.5; });
+          h.addEventListener('thumbstickup', () => { this.stick[i] = false; });
+        });
+      },
+      tick: function (time, dtMs) {
+        if (!this.el.sceneEl.is('vr-mode')) { this.drop = 0; this.wait = 1; this.body.object3D.position.y = 0; return; }
+        const y = this.head.object3D.position.y;
+        if (this.wait > 0 && y > 0.3) {                 // wait a moment for headset tracking, then measure
+          this.wait -= Math.min(dtMs / 1000, 0.05);
+          if (this.wait <= 0) this.drop = Math.max(-1.0, Math.min(0.3, this.data.eyeHeight - y));
+        }
+        this.body.object3D.position.y = this.drop;
+      },
+      tock: function () {                               // after the controllers have moved this frame
+        const inVR = this.el.sceneEl.is('vr-mode');
+        const head = this.head.object3D, rig = this.el.object3D;
+        const gm = this.el.components['gorilla-move'];
+        this.euler.setFromQuaternion(head.quaternion, 'YXZ');
+        for (let i = 0; i < 2; i++) {
+          const wrap = this.wraps[i].object3D, hand = this.hands[i].object3D, raw = hand.position;
+          if (!inVR || raw.lengthSq() === 0) { wrap.position.set(0, 0, 0); continue; }
+          this.shoulder.set(i === 0 ? -0.24 : 0.24, -0.34, 0.10).applyAxisAngle(this.up, this.euler.y).add(head.position);
+          wrap.position.copy(raw).sub(this.shoulder).multiplyScalar(this.data.reach - 1);
+          // stop the longer arm from sinking through the floor
+          if (gm) {
+            hand.updateWorldMatrix(true, false);
+            const e = hand.matrixWorld.elements, floor = gm.floorHeightAt(e[12], e[14]) + 0.05;
+            if (e[13] < floor && floor - e[13] < 1) wrap.position.y += floor - e[13];
+          }
+          wrap.updateMatrixWorld(true);
+        }
       }
     });
 
@@ -6650,9 +6706,9 @@ AFRAME.registerComponent('gt-elevator', {
         l.position.set(x, 2.5, -0.35); sec.add(l);
       });
       const pad = new T.Mesh(new T.CylinderGeometry(1.0, 1.0, 0.04, 20), lam(0x3b2b1a, 0x140d06));   // spawn pad
-      pad.position.set(0, 0.02, 1.25); sec.add(pad);
+      pad.position.set(0, 0, 1.25); sec.add(pad);
       const ring = new T.Mesh(new T.TorusGeometry(0.97, 0.025, 6, 28), new T.MeshBasicMaterial({ color: 0xffd23f }));
-      ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.05, 1.25); sec.add(ring);
+      ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.03, 1.25); sec.add(ring);
 
       const textPlane = function (w, h, cw, ch, draw, x, y, z) {
         const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
@@ -6854,23 +6910,23 @@ AFRAME.registerComponent('gt-elevator', {
       });
       return g;
     },
-    padPos: function (side) { return this.toWorld(side * 0.45, 0.45, 1.25); },
+    padPos: function (side) { return this.toWorld(side * 0.45, 0.8, 1.25); },   // waist height, easy to grab
     spawnPack: function () {
       const T = AFRAME.THREE;
       if (!this.pack) {
-        const o = this.makePack(), it = { kind: 'pack', obj: o.group, label: o.label, cv: o.cv, tx: o.tx, gems: [], state: 'free', vel: new T.Vector3(), grab: 0.32, rest: 0.19, hand: -1 };
+        const o = this.makePack(), it = { kind: 'pack', obj: o.group, label: o.label, cv: o.cv, tx: o.tx, gems: [], state: 'free', vel: new T.Vector3(), grab: 0.55, rest: 0.19, hand: -1 };
         this.root.add(o.group); this.items.push(it); this.pack = it; this.drawLabel(it);
       } else this.release(this.pack);
-      const p = this.padPos(-1); this.pack.obj.position.copy(p); this.pack.obj.rotation.set(0, Math.atan2(-EQ.x, -EQ.z), 0); this.pack.vel.set(0, 0, 0); this.pack.state = 'free';
+      const p = this.padPos(-1); this.pack.obj.position.copy(p); this.pack.obj.rotation.set(0, Math.atan2(-EQ.x, -EQ.z), 0); this.pack.vel.set(0, 0, 0); this.pack.state = 'free'; this.pack.hover = true;   // floats until you grab it
       SFX.spawn(); this.say('BACKPACK READY - GRAB IT WITH GRIP');
     },
     spawnAxe: function () {
       const T = AFRAME.THREE;
       if (!this.axe) {
-        const g = this.makeAxe(), it = { kind: 'axe', obj: g, state: 'free', vel: new T.Vector3(), grab: 0.36, rest: 0.05, hand: -1 };
+        const g = this.makeAxe(), it = { kind: 'axe', obj: g, state: 'free', vel: new T.Vector3(), grab: 0.45, rest: 0.12, hand: -1 };
         this.root.add(g); this.items.push(it); this.axe = it;
       } else this.release(this.axe);
-      const p = this.padPos(1); this.axe.obj.position.copy(p); this.axe.obj.rotation.set(0, Math.atan2(-EQ.x, -EQ.z), Math.PI / 2); this.axe.vel.set(0, 0, 0); this.axe.state = 'free';
+      const p = this.padPos(1); this.axe.obj.position.copy(p); this.axe.obj.rotation.set(0, Math.atan2(-EQ.x, -EQ.z), Math.PI / 2); this.axe.vel.set(0, 0, 0); this.axe.state = 'free'; this.axe.hover = true;
       SFX.spawn(); this.say('PICKAXE READY - GRAB IT WITH GRIP');
     },
     release: function (it) {                               // take an item out of a hand (or off the back) without dropping it anywhere special
@@ -6896,17 +6952,25 @@ AFRAME.registerComponent('gt-elevator', {
         if (d < bd) { bd = d; best = it; }
       });
       const pk = this.pack;
-      if (pk && pk.state === 'worn') { const d = this.back.distanceTo(hp) - 0.32; if (d < bd) { bd = d; best = pk; } }     // pull it off your back
+      if (pk && pk.state === 'worn') { const d = this.back.distanceTo(hp) - 0.4; if (d < bd) { bd = d; best = pk; } }     // pull it off your back
       if (!best) return;
       this.take(best, h);
     },
     take: function (it, h) {
       this.hands[h].object3D.add(it.obj);                  // rides in the hand
-      it.state = 'held'; it.hand = h; this.holding[h] = it; it.vel.set(0, 0, 0);
+      it.state = 'held'; it.hand = h; this.holding[h] = it; it.vel.set(0, 0, 0); it.hover = false;
       if (it.kind === 'gem') it.obj.position.set(0, 0, -0.07);
       else if (it.kind === 'pack') { it.obj.position.set(0, -0.12, -0.1); it.obj.rotation.set(0, 0, 0); }
       else { it.obj.position.set(0, 0, 0.02); it.obj.rotation.set(0, 0, 0); this.axePrevOk = false; }
       SFX.pickup(); this.buzz(h);
+    },
+    /* is this hand behind you? checks both the long arm and where your real hand is */
+    isBehind: function (h) {
+      const o = this.hands[h].object3D;
+      const real = o.parent.parent.localToWorld(o.position.clone());
+      const bx = Math.sin(this.yaw), bz = Math.cos(this.yaw);
+      return [this.hp[h], real].some((p) =>
+        (p.x - this.headPos.x) * bx + (p.z - this.headPos.z) * bz > 0 && this.back.distanceTo(p) < 0.6);
     },
     gripUp: function (h) {
       const it = this.holding[h]; if (!it) return;
@@ -6917,7 +6981,7 @@ AFRAME.registerComponent('gt-elevator', {
       it.obj.position.copy(p);
       it.state = 'free'; it.hand = -1;
       it.vel.copy(this.hv[h]); if (it.vel.length() > 6) it.vel.multiplyScalar(6 / it.vel.length());
-      const nearBack = this.back.distanceTo(this.hp[h]) < 0.38;
+      const nearBack = this.isBehind(h);
       if (it.kind === 'pack') {
         if (nearBack) { it.state = 'worn'; it.vel.set(0, 0, 0); SFX.equip(); this.say('BACKPACK ON'); }
         else { it.obj.rotation.set(0, this.yaw, 0); SFX.drop(); }
@@ -6986,7 +7050,7 @@ AFRAME.registerComponent('gt-elevator', {
           it.label.visible = it.state !== 'worn';
           if (it.label.visible && self.headEl) { it.label.lookAt(self.headPos); }
         }
-        if (it.state !== 'free') return;
+        if (it.state !== 'free' || it.hover) return;
         const p = it.obj.position;
         it.vel.y -= 9.8 * dt;
         p.addScaledVector(it.vel, dt);
