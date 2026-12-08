@@ -4186,15 +4186,15 @@
          but in C major with sleigh bells, glassy bell arps and a jingle-bells style hook in the drops.
          Plays until DEC 26 2026 (JungleXmas.active()); after that the original song comes back by itself. */
       function xmasOn() { return !!(window.JungleXmas && window.JungleXmas.active()); }
-      const XM_MEL = [                                   // [step, semitones above the key note, length in steps]
-        [[0, 4, 4], [4, 4, 4], [8, 4, 8]],
-        [[0, 4, 4], [4, 4, 4], [8, 4, 8]],
-        [[0, 4, 4], [4, 7, 4], [8, 0, 6], [14, 2, 2]],
-        [[0, 4, 16]],
-        [[0, 5, 4], [4, 5, 4], [8, 5, 6], [14, 5, 2]],
-        [[0, 5, 4], [4, 4, 4], [8, 4, 4], [12, 4, 4]],
-        [[0, 4, 4], [4, 2, 4], [8, 2, 4], [12, 4, 4]],
-        [[0, 2, 8], [8, 7, 8]]
+      const XM_MEL = [                                   // JINGLE BELLS chorus. [step, semitones above the key note, length in steps]
+        [[0, 4, 4], [4, 4, 4], [8, 4, 8]],                           // jin-gle bells
+        [[0, 4, 4], [4, 4, 4], [8, 4, 8]],                           // jin-gle bells
+        [[0, 4, 4], [4, 7, 4], [8, 0, 6], [14, 2, 2]],               // jin-gle all the
+        [[0, 4, 16]],                                                // way
+        [[0, 5, 4], [4, 5, 4], [8, 5, 6], [14, 5, 2]],               // oh what fun it
+        [[0, 5, 4], [4, 4, 4], [8, 4, 4], [12, 4, 2], [14, 4, 2]],   // is to ride in a
+        [[0, 4, 4], [4, 2, 4], [8, 2, 4], [12, 4, 4]],               // one-horse o-pen
+        [[0, 2, 8], [8, 7, 8]]                                       // sleigh - hey!
       ];
       const XM_CHORD = [0, 0, 0, 0, 5, 0, 7, 7];         // C C C C F C G G
       const XM_BASS = [[0, 0, 3], [4, 7, 2], [8, 0, 3], [12, 7, 2], [14, 12, 1]];
@@ -4213,10 +4213,17 @@
         voice(t, f, dur, 'sine', vol, 6000, 0.004);
         voice(t, f * 2.01, dur * 0.6, 'sine', vol * 0.35, 7000, 0.003);
       }
+      function xmClop(t, vol, alt) {                     // horse hoof
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(alt ? 620 : 480, t); o.frequency.exponentialRampToValueAtTime(alt ? 380 : 300, t + 0.05);
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+        o.connect(g); g.connect(musicBus); o.start(t); o.stop(t + 0.1);
+        noiseHit(t, 0.02, 'bandpass', 1800, vol * 0.5, 2);
+      }
       function scheduleXmasStep(t, st, stepDur) {
         const secName = SONG[songPos], sec = SECTIONS[secName];
         const key = KEY_SHIFTS[keyLoop % KEY_SHIFTS.length];
-        const melIdx = secName === 'drop2' ? 4 + barInSec : (secName === 'drop' ? barInSec : barNum % 8);
+        const melIdx = (secName === 'drop2' || secName === 'build') ? 4 + barInSec : barInSec;   // intro/drop/break = first half of the tune, build/drop2 = second half
         const chordRoot = XM_CHORD[melIdx % 8], root = 36 + key + chordRoot;
         const lastBar = barInSec === BARS_PER_SECTION - 1;
 
@@ -4234,6 +4241,11 @@
         // sleigh bells on every eighth note (quieter in the breakdown)
         if (st % 2 === 0 && (secName !== 'brk' || st % 4 === 0)) xmJingle(t, st % 4 === 0 ? 0.2 : 0.11);
 
+        // horse clip-clop in the quiet parts, bell run into the next section, extra shimmer in the drops
+        if ((secName === 'intro' || secName === 'brk') && [0, 3, 4, 7, 8, 11, 12, 15].indexOf(st) >= 0) xmClop(t, st % 4 === 0 ? 0.28 : 0.18, st % 2);
+        if (lastBar && (secName === 'intro' || secName === 'brk') && st % 2 === 0) xmBell(t, 72 + key + [0, 2, 4, 5, 7, 9, 11, 12][st / 2], stepDur * 2.5, 0.07);
+        if (sec.hat === 2 && st % 2 === 1) xmJingle(t, 0.06);
+
         // bouncy oom-pah bass
         if (sec.bass !== 'off') XM_BASS.forEach(function (p) { if (p[0] === st) bassNote(t, root + p[1], stepDur * p[2] * 0.9, false, stepDur); });
 
@@ -4246,10 +4258,14 @@
           const tones = [0, 4, 7, 12];
           xmBell(t, 60 + key + chordRoot + tones[ARP_SHAPE[(st / 2) % 8]], stepDur * 2.2, sec.lead ? 0.045 : 0.06);
         }
-        // the hook (a soft teaser in the intro)
-        if (sec.lead || secName === 'intro') {
-          const vol = sec.lead === 2 ? 0.1 : (sec.lead ? 0.085 : 0.045);
-          XM_MEL[melIdx % 8].forEach(function (n) { if (n[0] === st) xmBell(t, 72 + key + n[1], stepDur * n[2] * 0.95, vol); });
+        // JINGLE BELLS: the tune is in every section (soft in intro / build / break, big in the drops)
+        {
+          const vol = sec.lead === 2 ? 0.115 : (sec.lead ? 0.1 : (secName === 'build' ? 0.065 : 0.05));
+          XM_MEL[melIdx % 8].forEach(function (n) {
+            if (n[0] !== st) return;
+            xmBell(t, 72 + key + n[1], stepDur * n[2] * 0.95, vol);
+            if (sec.lead === 2) xmBell(t, 84 + key + n[1], stepDur * Math.min(n[2], 6) * 0.9, 0.04);   // sparkle an octave up
+          });
         }
         // warm pad
         if (sec.pad && st === 0) [0, 4, 7].forEach(function (iv) { voice(t, mtof(48 + key + chordRoot + iv), stepDur * 15, 'triangle', 0.06, 1800, 0.25); });
