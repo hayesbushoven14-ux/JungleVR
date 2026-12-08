@@ -69,7 +69,7 @@
     <p class="sub">Step 1 · Jungle world + tracked VR hands</p>
     <button id="enterVR" disabled>Loading…</button>
     <p id="status">Loading the jungle…</p>
-    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump<br>🐒 Monkeys: stand by a tree and press E (VR: squeeze TRIGGER on the trunk, pull hands down to climb). You fall after 30s! 🦁 Lions can't climb.<br>🛗 Elevator: stand in the cab in the middle of the treehouse and touch a button (desktop: click it).</p>
+    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump<br>🐒 Monkeys: stand by a tree and press E (VR: squeeze TRIGGER on the trunk, pull hands down to climb). You fall after 30s! 🦁 Lions can't climb.<br>🛗 Elevator: stand in the cab in the middle of the treehouse and touch a button (desktop: click it). Bottom button = THE MINES.</p>
   </div>
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
@@ -88,6 +88,7 @@
     <a-entity jungle-world></a-entity>
     <!-- Big Crystal Cavern map (you are teleported here from the jungle caves) -->
     <a-entity cave-world></a-entity>
+    <a-entity mines-world></a-entity>
     <!-- Winter + Christmas: snow, falling snow, decorations (decorations end Dec 26 2026) -->
     <a-entity winter-world></a-entity>
 
@@ -397,6 +398,7 @@
     }
     // What is underfoot at (x, z)? Used for footstep sounds: wood | water | rock | grass
     function surfaceAt(x, z, y) {
+      if (window.JungleMines && window.JungleMines.at(x, z)) return 'rock';
       if (window.JungleCave && window.JungleCave.at(x, z)) return window.JungleCave.surface(x, z);   // inside the big cave
       if (Math.hypot(x, z + 12) < 1.6 && window.JungleElevator && y > heightAt(x, z) + 0.05) return 'wood';   // elevator cab
       if (onDeckAt(x, z) && y > 5.3) return 'wood';                    // treehouse decks and bridges
@@ -1631,9 +1633,11 @@
         rig.position.addScaledVector(v, dt);
 
         // Still can't leave the map, and can't sink into the ground.
-        const inCave = window.JungleCave && window.JungleCave.at(rig.position.x, rig.position.z);
+        const inMine = window.JungleMines && window.JungleMines.at(rig.position.x, rig.position.z);
+        const inCave = !inMine && window.JungleCave && window.JungleCave.at(rig.position.x, rig.position.z);
         const rr = Math.hypot(rig.position.x, rig.position.z), maxR = WALL_R - 2.2;
-        if (inCave) window.JungleCave.clamp(rig.position, v);
+        if (inMine) window.JungleMines.clamp(rig.position, v);
+        else if (inCave) window.JungleCave.clamp(rig.position, v);
         else if (rr > maxR) { const nx = rig.position.x / rr, nz = rig.position.z / rr; rig.position.x = nx * maxR; rig.position.z = nz * maxR; }
         const floorY = this.floorHeightAt(rig.position.x, rig.position.z);
         if (rig.position.y < floorY) { rig.position.y = floorY; if (v.y < 0) v.y = 0; }
@@ -1660,6 +1664,7 @@
 
       floorHeightAt: function (x, z) {
         const _E = window.JungleElevator; if (_E) { const _h = _E.floorAt(x, z); if (_h !== null) return _h; }   // elevator cab
+        if (window.JungleMines && window.JungleMines.at(x, z)) return window.JungleMines.floorAt(x, z);
         if (window.JungleCave && window.JungleCave.at(x, z)) return window.JungleCave.floorAt(x, z);   // Crystal Cavern floor
         // Treehouse decks and bridges top out at y=6.25; elsewhere use natural jungle terrain.
         return Math.max(onDeckAt(x, z) ? 6.25 : heightAt(x, z), stairHeightAt(x, z));
@@ -1859,7 +1864,9 @@
 
         // Stone wall around the map: nobody can leave.
         const rr = Math.hypot(rig.position.x, rig.position.z), maxR = WALL_R - 2.2;
-        if (window.JungleCave && window.JungleCave.at(rig.position.x, rig.position.z)) {
+        if (window.JungleMines && window.JungleMines.at(rig.position.x, rig.position.z)) {
+          window.JungleMines.clamp(rig.position, this.velocity);
+        } else if (window.JungleCave && window.JungleCave.at(rig.position.x, rig.position.z)) {
           window.JungleCave.clamp(rig.position, this.velocity);          // inside the big cave: its own walls
         } else if (rr > maxR) {
           const nx = rig.position.x / rr, nz = rig.position.z / rr;
@@ -4846,6 +4853,11 @@
           });
           const s = spots.length ? spots[Math.floor(Math.random() * spots.length)] : { x: 30, z: 12, yaw: 0 };
           place(s.x, heightAt(s.x, s.z), s.z, s.yaw); say('TELEPORTED TO THE FOREST');
+        } else if (where === 'mines') {
+          if (!window.JungleMines || !window.JungleMines.ready) { say('THE MINES ARE STILL LOADING'); return; }
+          if (!g.started) g.startGame();
+          if (g.climb.on) g.letGo(false, false);
+          place(0, window.JungleMines.floorAt(0, -400), -400, 0); say('TELEPORTED TO THE MINES');
         } else if (where === 'caves') {
           const cw = document.querySelector('[cave-world]'), c = cw && cw.components['cave-world'];
           if (!c || !c.built) { say('THE CAVERN IS STILL LOADING'); return; }
@@ -4875,6 +4887,7 @@
         } else if (A.page === 'TP') {
           rows.push({ t: 'FOREST', fn: () => A.teleport('forest') });
           rows.push({ t: 'CAVES', fn: () => A.teleport('caves') });
+          rows.push({ t: 'MINES', fn: () => A.teleport('mines') });
           rows.push({ t: 'TREEHOUSE', fn: () => A.teleport('treehouse') });
           rows.push({ t: '<  BACK', fn: go('MAIN') });
         } else {
@@ -5434,7 +5447,7 @@ AFRAME.registerComponent('winter-world', {
       const u = this.snow.material.uniforms;
       u.uTime.value = t; u.uCenter.value.copy(this.cv);
       u.uScale.value = sc.is('vr-mode') ? 1100 : Math.max(500, window.innerHeight * 0.65);
-      this.snow.visible = !(window.JungleCave && window.JungleCave.at(this.cv.x, this.cv.z));   // no snow inside the cave
+      this.snow.visible = !((window.JungleCave && window.JungleCave.at(this.cv.x, this.cv.z)) || (window.JungleMines && window.JungleMines.at(this.cv.x, this.cv.z)));   // no snow inside the cave
     }
     if (this.bulbMesh && t - this.twAt > 0.2) {
       this.twAt = t;
@@ -5521,7 +5534,7 @@ AFRAME.registerComponent('snowball-game', {
     const gm = this.rigEl && this.rigEl.components['gorilla-move'];
     if (!gm || !gm.started || gm.climb.on || gm.flying) return false;
     const p = this.rigEl.object3D.position;
-    if (window.JungleCave && window.JungleCave.at(p.x, p.z)) { this.hint('NO SNOW IN THE CAVE'); return false; }
+    if ((window.JungleCave && window.JungleCave.at(p.x, p.z)) || (window.JungleMines && window.JungleMines.at(p.x, p.z))) { this.hint('NO SNOW IN THE CAVE'); return false; }
     return true;
   },
   grab: function (h) {
@@ -5647,23 +5660,260 @@ AFRAME.registerComponent('snowball-game', {
 </script>
 
 <script>
+function mnRand(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function mnStep(a,b,x){const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);}
+/* ==================================================================
+   THE MINES
+   A big underground mine (built far away from the jungle, like the Crystal Cavern):
+   rock walls and ceiling, minecart tracks, timber frames with lanterns, glowing ore,
+   pillars, crates and carts. You get there by riding the treehouse elevator down past the forest.
+================================================================== */
+const MINE = { x: 0, z: -400, R: 44, DR: 50, H: 13 };
+function mineFloorLocal(x, z) {
+  const d = Math.hypot(x, z);
+  let h = Math.sin(x * 0.17) * Math.cos(z * 0.15) * 0.35 + Math.sin(x * 0.07 + z * 0.09) * 0.5 + Math.sin(x * 0.33 - z * 0.29) * 0.12;
+  h *= mnStep(6, 14, d) * mnStep(1.2, 3.5, Math.min(Math.abs(x), Math.abs(z)));    // flat around the station and along the tracks
+  h += mnStep(MINE.R - 8, MINE.R + 2, d) * 9;                                       // rock walls rise at the edge
+  return h;
+}
+window.JungleMines = {
+  ready: false, x: MINE.x, z: MINE.z,
+  at: function (x, z) { return Math.hypot(x - MINE.x, z - MINE.z) < 100; },
+  floorAt: function (x, z) { return mineFloorLocal(x - MINE.x, z - MINE.z); },
+  surface: function () { return 'rock'; },
+  clamp: function (pos, vel) {
+    const dx = pos.x - MINE.x, dz = pos.z - MINE.z, d = Math.hypot(dx, dz), m = MINE.R - 2;
+    if (d > m) {
+      const nx = dx / d, nz = dz / d;
+      pos.x = MINE.x + nx * m; pos.z = MINE.z + nz * m;
+      const out = vel.x * nx + vel.z * nz;
+      if (out > 0) { vel.x -= out * nx; vel.z -= out * nz; }
+    }
+  }
+};
+
+AFRAME.registerComponent('mines-world', {
+  init: function () {
+    this.built = false; this.saved = null; this.wasIn = false; this.rigEl = null;
+    const sc = this.el.sceneEl;
+    const go = () => { try { this.build(); } catch (e) { console.error('mines-world build failed', e); } };
+    if (sc.hasLoaded) go(); else sc.addEventListener('loaded', go);
+  },
+
+  build: function () {
+    const T = AFRAME.THREE, M = MINE, rng = mnRand(4242);
+    const pick = (a) => a[Math.floor(rng() * a.length)];
+    const dummy = new T.Object3D(), tmp = new T.Color();
+    const group = new T.Group(); group.position.set(M.x, 0, M.z); this.el.object3D.add(group);
+    const worldEl = document.querySelector('[jungle-world]'), world = worldEl && worldEl.components['jungle-world'];
+    const obstacles = world ? world.treeObstacles : null;
+    const ceilY = (d) => M.H * Math.sqrt(Math.max(0.03, 1 - (d / M.DR) * (d / M.DR)));
+    const corridor = (x, z) => Math.min(Math.abs(x), Math.abs(z)) < 3.2;
+    const offTracks = (x, z, pad) => Math.min(Math.abs(x), Math.abs(z)) > 3.2 + pad && Math.hypot(x, z) > 11 + pad;
+    const inst = (geo, mat, list) => {
+      const m = new T.InstancedMesh(geo, mat, list.length);
+      list.forEach((o, i) => {
+        dummy.position.set(o.x, o.y, o.z); dummy.rotation.set(o.rx || 0, o.ry || 0, o.rz || 0); dummy.scale.set(o.sx, o.sy, o.sz);
+        dummy.updateMatrix(); m.setMatrixAt(i, dummy.matrix); m.setColorAt(i, tmp.set(o.c));
+      });
+      m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      m.frustumCulled = false; group.add(m); return m;
+    };
+    const lam = () => new T.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    const rockCols = ['#4b4036', '#54483c', '#43392f', '#5a4d3f', '#3d342b'];
+
+    /* ---- floor ---- */
+    const S = (M.R + 4) * 2, N = 64;
+    const f0 = new T.PlaneGeometry(S, S, N, N); f0.rotateX(-Math.PI / 2);
+    const fp = f0.attributes.position;
+    for (let i = 0; i < fp.count; i++) fp.setY(i, mineFloorLocal(fp.getX(i), fp.getZ(i)));
+    const fg = f0.toNonIndexed(); fg.computeVertexNormals();
+    const pp = fg.attributes.position, fc = new Float32Array(pp.count * 3);
+    for (let i = 0; i < pp.count; i += 3) {
+      const cx = (pp.getX(i) + pp.getX(i + 1) + pp.getX(i + 2)) / 3, cz = (pp.getZ(i) + pp.getZ(i + 1) + pp.getZ(i + 2)) / 3, d = Math.hypot(cx, cz);
+      tmp.set(corridor(cx, cz) && d < 36 ? pick(['#2e2822', '#352e27']) : (d < 8 ? pick(['#5b5348', '#645b4e']) : pick(rockCols)));
+      for (let j = 0; j < 3; j++) { fc[(i + j) * 3] = tmp.r; fc[(i + j) * 3 + 1] = tmp.g; fc[(i + j) * 3 + 2] = tmp.b; }
+    }
+    fg.setAttribute('color', new T.BufferAttribute(fc, 3));
+    group.add(new T.Mesh(fg, new T.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: T.DoubleSide })));
+
+    /* ---- dome ceiling and walls ---- */
+    const dg = new T.SphereGeometry(M.DR, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+    const dp = dg.attributes.position, dcol = new Float32Array(dp.count * 3);
+    for (let i = 0; i < dp.count; i++) {
+      let x = dp.getX(i), y = dp.getY(i), z = dp.getZ(i);
+      const n = Math.sin(x * 0.23 + z * 0.15) * Math.cos(y * 0.35 + x * 0.09) + 0.5 * Math.sin(z * 0.39 - y * 0.31);
+      const k = 1 + (n * 2.2) / M.DR; x *= k; y *= k; z *= k; dp.setXYZ(i, x, y, z);
+      tmp.set('#3a3129').offsetHSL(0, 0, n * 0.03);
+      dcol[i * 3] = tmp.r; dcol[i * 3 + 1] = tmp.g; dcol[i * 3 + 2] = tmp.b;
+    }
+    dg.setAttribute('color', new T.BufferAttribute(dcol, 3));
+    const dome = new T.Mesh(dg, new T.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: T.BackSide }));
+    dome.scale.y = M.H / M.DR; group.add(dome);
+
+    /* ---- minecart tracks (four ways out of the station), timber frames and lanterns ---- */
+    const wood = ['#6b4a2f', '#7a5535', '#5c3f27'];
+    const ties = [], posts = [], beams = [], lamps = [];
+    const railMat = new T.MeshLambertMaterial({ color: 0x8a949c, flatShading: true });
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach((dir) => {
+      const ax = dir[0] !== 0;                                   // this track runs along x
+      for (let r = 3.5; r <= 34; r += 1.1) {
+        ties.push({ x: dir[0] * r, y: 0.04, z: dir[1] * r, ry: ax ? Math.PI / 2 : 0, sx: 1.7, sy: 0.08, sz: 0.26, c: pick(wood) });
+      }
+      [-1, 1].forEach((s) => {
+        const len = 31, m = new T.Mesh(new T.BoxGeometry(ax ? len : 0.07, 0.07, ax ? 0.07 : len), railMat);
+        m.position.set(ax ? dir[0] * 19 : s * 0.65, 0.1, ax ? s * 0.65 : dir[1] * 19); group.add(m);
+      });
+      [11, 17, 23, 29].forEach((r) => {
+        const x = dir[0] * r, z = dir[1] * r;
+        [-1, 1].forEach((s) => posts.push({ x: ax ? x : s * 1.7, y: 1.7, z: ax ? s * 1.7 : z, sx: 0.28, sy: 3.4, sz: 0.28, c: pick(wood) }));
+        beams.push({ x: x, y: 3.5, z: z, sx: ax ? 0.3 : 3.9, sy: 0.3, sz: ax ? 3.9 : 0.3, c: pick(wood) });
+        lamps.push({ x: x, y: 3.1, z: z, sx: 0.2, sy: 0.3, sz: 0.2, c: '#ffc260' });
+      });
+    });
+    const boxGeo = new T.BoxGeometry(1, 1, 1);
+    inst(boxGeo, lam(), ties); inst(boxGeo, lam(), posts); inst(boxGeo, lam(), beams);
+    inst(boxGeo, new T.MeshBasicMaterial({ color: 0xffffff, fog: true }), lamps);
+
+    /* ---- glowing ore veins in the walls (gold, blue, green, pink) + copper and coal ---- */
+    const glowCols = ['#ffd23f', '#7fe0ff', '#6dffb0', '#ff9ad5'], dullCols = ['#e08a4a', '#1a1a1d', '#2a2a30', '#c9783c'];
+    const glowO = [], dullO = [];
+    for (let c = 0; c < 26; c++) {
+      const a = rng() * 6.283, r = 33 + rng() * 10, bx = Math.cos(a) * r, bz = Math.sin(a) * r;
+      if (corridor(bx, bz) && r < 40) continue;
+      const glow = rng() < 0.65, col = glow ? pick(glowCols) : pick(dullCols), n = 4 + Math.floor(rng() * 4);
+      for (let i = 0; i < n; i++) {
+        const x = bx + (rng() - 0.5) * 3.2, z = bz + (rng() - 0.5) * 3.2, s = 0.3 + rng() * 0.5;
+        (glow ? glowO : dullO).push({ x: x, y: mineFloorLocal(x, z) + 0.3 + rng() * 2.2, z: z, rx: (rng() - 0.5) * 0.7, rz: (rng() - 0.5) * 0.7, ry: rng() * 6.28,
+                                      sx: s, sy: s * (1.2 + rng()), sz: s, c: col });
+      }
+    }
+    const octa = new T.OctahedronGeometry(1, 0);
+    inst(octa, new T.MeshBasicMaterial({ color: 0xffffff }), glowO);
+    inst(octa, lam(), dullO);
+
+    /* ---- boulders ringing the walls ---- */
+    const boul = [];
+    for (let i = 0; i < 80; i++) {
+      const a = rng() * 6.283, r = 33 + rng() * 10, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (corridor(x, z) && r < 37) continue;
+      const s = 1.1 + rng() * 2.3;
+      boul.push({ x: x, y: mineFloorLocal(x, z) + s * 0.3, z: z, ry: rng() * 6.28, rx: (rng() - 0.5) * 0.5, sx: s * 1.1, sy: s * 0.8, sz: s, c: pick(rockCols) });
+      if (s > 2.2 && obstacles) obstacles.push({ x: M.x + x, z: M.z + z, r: s * 0.8 });
+    }
+    inst(new T.DodecahedronGeometry(1, 0), lam(), boul);
+
+    /* ---- stalactites and stalagmites ---- */
+    const stone = ['#4d4338', '#5a4e41', '#3f362d', '#665848'], tites = [], mites = [];
+    for (let i = 0; i < 60; i++) {
+      const a = rng() * 6.283, r = rng() * (M.DR - 10), x = Math.cos(a) * r, z = Math.sin(a) * r, len = 1.5 + rng() * 4, w = 0.4 + rng() * 0.9;
+      tites.push({ x: x, y: ceilY(r) - len / 2 + 1.2, z: z, rx: Math.PI, ry: rng() * 6.28, sx: w, sy: len, sz: w, c: pick(stone) });
+    }
+    for (let tries = 0; tries < 200 && mites.length < 30; tries++) {
+      const a = rng() * 6.283, r = 6 + rng() * 30, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (!offTracks(x, z, 0.5)) continue;
+      const len = 1 + rng() * 2.5, w = 0.4 + rng() * 0.8;
+      mites.push({ x: x, y: mineFloorLocal(x, z) + len / 2 - 0.2, z: z, ry: rng() * 6.28, sx: w, sy: len, sz: w, c: pick(stone) });
+    }
+    const coneGeo = new T.ConeGeometry(1, 1, 6);
+    inst(coneGeo, lam(), tites); inst(coneGeo, lam(), mites);
+
+    /* ---- big rock pillars (floor to ceiling). You can push off them in VR. ---- */
+    const pilMat = new T.MeshLambertMaterial({ color: 0x5a4d3f, flatShading: true });
+    for (let tries = 0, n = 0; tries < 300 && n < 7; tries++) {
+      const a = rng() * 6.283, r = 13 + rng() * 20, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (!offTracks(x, z, 1.5)) continue;
+      const rad = 1.3 + rng() * 1.0, fy = mineFloorLocal(x, z) - 1, top = ceilY(r) + 2;
+      const m = new T.Mesh(new T.CylinderGeometry(rad * 0.8, rad * 1.3, top - fy, 7, 1), pilMat);
+      m.position.set(x, (top + fy) / 2, z); group.add(m);
+      if (world) world.collisionMeshes.push(m);
+      if (obstacles) obstacles.push({ x: M.x + x, z: M.z + z, r: rad * 1.1 });
+      n++;
+    }
+
+    /* ---- crates near the station ---- */
+    const crates = [];
+    for (let tries = 0; tries < 120 && crates.length < 9; tries++) {
+      const a = rng() * 6.283, r = 5.5 + rng() * 7, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (Math.min(Math.abs(x), Math.abs(z)) < 3.8) continue;
+      const s = 0.7 + rng() * 0.5;
+      crates.push({ x: x, y: mineFloorLocal(x, z) + s / 2, z: z, ry: rng() * 6.28, sx: s, sy: s, sz: s, c: pick(['#8a6238', '#7a5530', '#9a7040']) });
+      if (obstacles) obstacles.push({ x: M.x + x, z: M.z + z, r: s * 0.75 });
+    }
+    inst(boxGeo, lam(), crates);
+
+    /* ---- two minecarts at the ends of the tracks ---- */
+    const iron = new T.MeshLambertMaterial({ color: 0x4a4038, flatShading: true });
+    const goldM = new T.MeshLambertMaterial({ color: 0xe8b830, emissive: 0x4a3600, flatShading: true });
+    const wheelGeo = new T.CylinderGeometry(0.17, 0.17, 0.08, 10);
+    [[30, 0, 0], [0, -27, Math.PI / 2]].forEach((c) => {
+      const g = new T.Group(); g.position.set(c[0], 0, c[1]); g.rotation.y = c[2]; group.add(g);
+      const body = new T.Mesh(new T.BoxGeometry(1.5, 0.55, 1.0), iron); body.position.y = 0.55; g.add(body);
+      const pile = new T.Mesh(new T.DodecahedronGeometry(0.5, 0), goldM); pile.position.y = 0.95; pile.scale.set(1.3, 0.7, 0.9); g.add(pile);
+      [[-0.5, -0.62], [0.5, -0.62], [-0.5, 0.62], [0.5, 0.62]].forEach((w) => {
+        const wh = new T.Mesh(wheelGeo, iron); wh.rotation.x = Math.PI / 2; wh.position.set(w[0], 0.17, w[1]); g.add(wh);
+      });
+      if (obstacles) obstacles.push({ x: M.x + c[0], z: M.z + c[1], r: 0.9 });
+    });
+
+    window.JungleMines.ready = true;
+    this.built = true;
+  },
+
+  /* warm, dim lantern light and dark fog while you are inside the mines */
+  ambience: function (inside) {
+    const sc = this.el.sceneEl, fog = sc.object3D.fog;
+    if (inside) {
+      if (!this.saved) {
+        this.saved = { fogColor: fog ? fog.color.clone() : null, fogDensity: fog ? fog.density : 0, lights: [] };
+        sc.querySelectorAll('[light]').forEach((el) => {
+          const L = el.getObject3D('light'); if (!L) return;
+          this.saved.lights.push({ L: L, i: L.intensity, c: L.color.clone(), g: L.groundColor ? L.groundColor.clone() : null });
+        });
+      }
+      if (fog) { fog.color.set(0x140e08); fog.density = 0.02; }
+      this.saved.lights.forEach((s) => {
+        if (s.g) { s.L.intensity = 1.05; s.L.color.set(0xffd9a8); s.L.groundColor.set(0x6a4a2a); }
+        else { s.L.intensity = 0.25; s.L.color.set(0xffc98a); }
+      });
+    } else if (this.saved) {
+      if (fog && this.saved.fogColor) { fog.color.copy(this.saved.fogColor); fog.density = this.saved.fogDensity; }
+      this.saved.lights.forEach((s) => { s.L.intensity = s.i; s.L.color.copy(s.c); if (s.g && s.L.groundColor) s.L.groundColor.copy(s.g); });
+      this.saved = null;
+    }
+  },
+
+  tick: function () {
+    if (!this.built) return;
+    const rigEl = this.rigEl || (this.rigEl = document.getElementById('rig')); if (!rigEl) return;
+    const p = rigEl.object3D.position, inside = window.JungleMines.at(p.x, p.z);
+    if (inside !== this.wasIn) { this.wasIn = inside; this.ambience(inside); }
+  }
+});
+
 /* ------------------------------------------------------------------
    gt-elevator: the elevator in the middle of the treehouse.
+   Three stops: TREEHOUSE (deck), FOREST (ground) and MINES (a separate map far away).
    - A hole in the deck, four guide columns down to the forest floor and a cab that rides them.
-   - Buttons: inside the cab (TREEHOUSE / FOREST), plus a CALL button on a post at the
-     treehouse deck and at the forest station. Touch a button with your hand (VR) or click it (desktop).
+   - Buttons: inside the cab (TREEHOUSE / FOREST / MINES), plus a CALL button on a post at each station.
+     Touch a button with your hand (VR) or click it (desktop).
    - Stand inside the cab before you press a button and you ride with it.
+   - Forest <-> Mines is a deep ride: the screen fades while the cab goes down (or up) to the other map.
    - The elevator is local: every player sees and runs their own cab.
 ------------------------------------------------------------------ */
 AFRAME.registerComponent('gt-elevator', {
   init: function () {
     const T = AFRAME.THREE, self = this, root = this.el.object3D;
     this.X = 0; this.Z = -12;                         // centre of the treehouse (world)
-    this.TOP = 6.25; this.BOT = 0.1; this.DUR = 5;    // cab floor heights and trip time (seconds)
+    this.MX = MINE.x; this.MZ = MINE.z;               // centre of the mines station (world)
+    this.mxl = this.MX - this.X; this.mzl = this.MZ - this.Z;
+    this.TOP = 6.25; this.BOT = 0.1; this.DUR = 5;    // cab floor heights and ride time (seconds)
     this.HOLE = 1.6; this.GATE = 1.8; this.RIDE = 1.1;
-    this.level = 'top'; this.dest = 'top'; this.moving = false; this.t = 0;
+    this.ORDER = ['top', 'bottom', 'mines'];
+    this.level = 'top'; this.dest = 'top'; this.leg = 'top'; this.site = 'main'; this.mode = 'ride';
+    this.queue = []; this.deep = null; this.moving = false; this.t = 0;
     this.from = this.TOP; this.to = this.TOP; this.y = this.TOP;
-    this.rider = false; this.sig = ''; this.rig = null; this.ac = null; this.humO = null; this.md = null;
+    this.rider = false; this.sig = ''; this.rig = null; this.ac = null; this.humO = null; this.md = null; this.fadeMesh = null;
     this.hands = [null, null]; this.st = [{ last: -1, t: 0 }, { last: -1, t: 0 }];
     this.v = new T.Vector3(); this.w = new T.Vector3(); this.ray = new T.Raycaster();
     this.K = 500;                                     // canvas pixels per metre on the button panels
@@ -5674,11 +5924,8 @@ AFRAME.registerComponent('gt-elevator', {
     const box = function (w, h, d, m, x, y, z, parent) {
       const b = new T.Mesh(new T.BoxGeometry(w, h, d), m); b.position.set(x, y, z); (parent || root).add(b); return b;
     };
-    const flatRing = function (r0, r1, m, y) {
-      const g = new T.Mesh(new T.RingGeometry(r0, r1, 28), m); g.rotation.x = -Math.PI / 2; g.position.y = y; root.add(g); return g;
-    };
 
-    /* ---- the shaft: four guide columns, a top ring, a base pad and a collar around the hole ---- */
+    /* ---- the main shaft: four guide columns, a top ring, a base pad and a collar around the hole ---- */
     [45, 135, 225, 315].forEach(function (a) {
       const r = a * Math.PI / 180;
       box(0.1, 9.2, 0.1, steel, Math.cos(r) * 1.45, 4.6, Math.sin(r) * 1.45);
@@ -5686,10 +5933,29 @@ AFRAME.registerComponent('gt-elevator', {
     const topRing = new T.Mesh(new T.TorusGeometry(1.45, 0.05, 6, 28), steel);
     topRing.rotation.x = Math.PI / 2; topRing.position.y = 9.2; root.add(topRing);
     const pad = new T.Mesh(new T.CylinderGeometry(1.9, 1.9, 0.04, 28), dark); pad.position.y = 0.02; root.add(pad);
-    flatRing(1.55, 1.9, dark, 6.27);
+    const collar = new T.Mesh(new T.RingGeometry(1.55, 1.9, 28), dark); collar.rotation.x = -Math.PI / 2; collar.position.y = 6.27; root.add(collar);
     // red rope around the open hole whenever the cab is away from the treehouse
     this.rope = new T.Mesh(new T.TorusGeometry(1.78, 0.03, 6, 32), new T.MeshBasicMaterial({ color: 0xff3b3b }));
     this.rope.rotation.x = Math.PI / 2; this.rope.position.y = this.TOP + 0.95; this.rope.visible = false; root.add(this.rope);
+
+    /* ---- the mines station: pad, columns, top ring and "THE MINES" signs (the cab comes here when you ride down) ---- */
+    const mst = new T.Group(); mst.position.set(this.mxl, 0, this.mzl); root.add(mst);
+    const mpad = new T.Mesh(new T.CylinderGeometry(1.9, 1.9, 0.04, 28), dark); mpad.position.y = 0.02; mst.add(mpad);
+    [45, 135, 225, 315].forEach(function (a) {
+      const r = a * Math.PI / 180;
+      box(0.1, 5.4, 0.1, steel, Math.cos(r) * 1.45, 2.7, Math.sin(r) * 1.45, mst);
+    });
+    const mring = new T.Mesh(new T.TorusGeometry(1.45, 0.05, 6, 28), steel); mring.rotation.x = Math.PI / 2; mring.position.y = 5.4; mst.add(mring);
+    const sc0 = document.createElement('canvas'); sc0.width = 512; sc0.height = 140;
+    const sg = sc0.getContext('2d');
+    sg.fillStyle = '#2a1d10'; sg.fillRect(0, 0, 512, 140);
+    sg.strokeStyle = '#ffd23f'; sg.lineWidth = 8; sg.strokeRect(6, 6, 500, 128);
+    sg.fillStyle = '#ffd23f'; sg.font = 'bold 74px Arial'; sg.textAlign = 'center'; sg.textBaseline = 'middle'; sg.fillText('THE MINES', 256, 74);
+    const stex = new T.CanvasTexture(sc0); if (T.SRGBColorSpace) stex.colorSpace = T.SRGBColorSpace;
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) {
+      const s = new T.Mesh(new T.PlaneGeometry(2.0, 0.55), new T.MeshBasicMaterial({ map: stex, side: T.DoubleSide, toneMapped: false }));
+      s.position.set(d[0] * 1.45, 5.1, d[1] * 1.45); s.rotation.y = Math.atan2(d[0], d[1]); mst.add(s);
+    });
 
     /* ---- the cab ---- */
     const cab = this.cab = new T.Group(); cab.position.y = this.TOP; root.add(cab);
@@ -5700,7 +5966,7 @@ AFRAME.registerComponent('gt-elevator', {
 
     /* ---- button panels ---- */
     const addPanel = function (kind, level, parent, x, y, z, rotY) {
-      const cw = 320, ch = kind === 'cab' ? 400 : 260, W = cw / self.K, H = ch / self.K;
+      const cw = 320, ch = kind === 'cab' ? 420 : 260, W = cw / self.K, H = ch / self.K;
       const canvas = document.createElement('canvas'); canvas.width = cw; canvas.height = ch;
       const tex = new T.CanvasTexture(canvas); if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
       const grp = new T.Group(); grp.position.set(x, y, z); grp.rotation.y = rotY; parent.add(grp);
@@ -5708,41 +5974,52 @@ AFRAME.registerComponent('gt-elevator', {
       const mesh = new T.Mesh(new T.PlaneGeometry(W, H), new T.MeshBasicMaterial({ map: tex, toneMapped: false }));
       mesh.position.z = 0.002; grp.add(mesh);
       const btns = kind === 'cab'
-        ? [{ dest: 'top', label: 'TREEHOUSE', x0: 24, y0: 120, x1: 296, y1: 212 }, { dest: 'bottom', label: 'FOREST', x0: 24, y0: 236, x1: 296, y1: 328 }]
+        ? [{ dest: 'top', label: 'TREEHOUSE', arrow: 'up', x0: 24, y0: 96, x1: 296, y1: 168 },
+           { dest: 'bottom', label: 'FOREST', arrow: 'down', x0: 24, y0: 182, x1: 296, y1: 254 },
+           { dest: 'mines', label: 'MINES', arrow: 'down2', x0: 24, y0: 268, x1: 296, y1: 340 }]
         : [{ dest: level, label: 'CALL ELEVATOR', x0: 24, y0: 108, x1: 296, y1: 208 }];
       const p = { kind: kind, level: level, grp: grp, mesh: mesh, canvas: canvas, g: canvas.getContext('2d'), tex: tex, cw: cw, ch: ch, W: W, H: H, btns: btns };
       self.panels.push(p); return p;
     };
     // inside the cab: on the back-right column, facing the middle of the cab
-    addPanel('cab', '', cab, 0.919, 1.1, -0.919, -Math.PI / 4);
-    box(0.12, 0.12, 0.16, steel, 0.919 + 0.1, 1.1, -0.919 - 0.1);   // bracket to the column (rough)
-    // call posts: one on the deck, one in the forest (local to this entity: x 1.8, z 1.7 = world 1.8, -10.3)
+    addPanel('cab', '', cab, 0.919, 1.15, -0.919, -Math.PI / 4);
+    box(0.12, 0.12, 0.16, steel, 0.919 + 0.1, 1.15, -0.919 - 0.1, cab);   // bracket to the column
+    // call posts: deck, forest and mines (local to their station: x 1.8, z 1.7 = 1.8 east and 1.7 south of the middle)
     const faceY = Math.atan2(0 - 1.8, 4 - 1.7);
-    [[this.TOP, 'top'], [0, 'bottom']].forEach(function (s) {
-      box(0.1, 1.0, 0.1, steel, 1.8, s[0] + 0.5, 1.7);
-      addPanel('call', s[1], root, 1.8, s[0] + 1.25, 1.7, faceY);
+    [[this.TOP, 'top', root], [0, 'bottom', root], [0, 'mines', mst]].forEach(function (s) {
+      box(0.1, 1.0, 0.1, steel, 1.8, s[0] + 0.5, 1.7, s[2]);
+      addPanel('call', s[1], s[2], 1.8, s[0] + 1.25, 1.7, faceY);
     });
     this.refresh();
 
     /* ---- hooks into the rest of the game ---- */
     window.JungleElevator = {
-      // height of the cab floor if (x, z) is inside the shaft and you are on / above the cab, else null (use the normal ground)
+      // height of the cab floor if (x, z) is inside a shaft and you are on / above the cab, else null (use the normal ground)
       floorAt: function (x, z) {
-        const dx = x - self.X, dz = z - self.Z;
-        if (dx * dx + dz * dz > self.HOLE * self.HOLE) return null;
         const r = self.rig || (self.rig = document.getElementById('rig'));
         if (!r) return null;
-        return r.object3D.position.y >= self.y - 0.5 ? self.y : null;
+        let dx = x - self.X, dz = z - self.Z;
+        if (dx * dx + dz * dz <= self.HOLE * self.HOLE) {
+          const fy = self.site === 'main' ? self.y : self.BOT;       // cab away: you land on the forest pad
+          return r.object3D.position.y >= fy - 0.5 ? fy : null;
+        }
+        dx = x - self.MX; dz = z - self.MZ;
+        if (self.site === 'mines' && dx * dx + dz * dz <= self.HOLE * self.HOLE) {
+          return r.object3D.position.y >= self.y - 0.5 ? self.y : null;
+        }
+        return null;
       }
     };
     const sc = this.el.sceneEl;
-    const hook = function () {      // the four columns and the two call posts block walking
+    const hook = function () {      // the columns and the call posts block walking
       const we = document.querySelector('[jungle-world]'), w = we && we.components['jungle-world'];
       if (!w || !w.treeObstacles) return;
-      [45, 135, 225, 315].forEach(function (a) {
-        const r = a * Math.PI / 180; w.treeObstacles.push({ x: self.X + Math.cos(r) * 1.45, z: self.Z + Math.sin(r) * 1.45, r: 0.12 });
+      [[self.X, self.Z], [self.MX, self.MZ]].forEach(function (c) {
+        [45, 135, 225, 315].forEach(function (a) {
+          const r = a * Math.PI / 180; w.treeObstacles.push({ x: c[0] + Math.cos(r) * 1.45, z: c[1] + Math.sin(r) * 1.45, r: 0.12 });
+        });
+        w.treeObstacles.push({ x: c[0] + 1.8, z: c[1] + 1.7, r: 0.1 });
       });
-      w.treeObstacles.push({ x: self.X + 1.8, z: self.Z + 1.7, r: 0.1 });
     };
     if (sc.hasLoaded) hook(); else sc.addEventListener('loaded', hook);
 
@@ -5765,6 +6042,8 @@ AFRAME.registerComponent('gt-elevator', {
     window.JungleElevator = null;
   },
 
+  center: function () { return this.site === 'mines' ? { x: this.MX, z: this.MZ } : { x: this.X, z: this.Z }; },
+
   rr: function (g, x, y, w, h, r) {
     g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
@@ -5776,9 +6055,10 @@ AFRAME.registerComponent('gt-elevator', {
     g.fillStyle = '#0f2a20'; this.rr(g, 0, 0, cw, ch, 18); g.fill();
     g.strokeStyle = '#7cff9b'; g.lineWidth = 5; this.rr(g, 3, 3, cw - 6, ch - 6, 16); g.stroke();
     g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillStyle = '#7cff9b'; g.font = 'bold 32px Arial'; g.fillText('ELEVATOR', cw / 2, 36);
+    g.fillStyle = '#7cff9b'; g.font = 'bold 32px Arial'; g.fillText('ELEVATOR', cw / 2, 34);
     g.fillStyle = '#ffe14d'; g.font = 'bold 22px Arial';
-    g.fillText(mv ? (dest === 'top' ? 'GOING UP...' : 'GOING DOWN...') : (lvl === 'top' ? 'AT THE TREEHOUSE' : 'AT THE FOREST'), cw / 2, 78);
+    const up = this.ORDER.indexOf(dest) < this.ORDER.indexOf(lvl);
+    g.fillText(mv ? (up ? 'GOING UP...' : 'GOING DOWN...') : (lvl === 'top' ? 'AT THE TREEHOUSE' : (lvl === 'bottom' ? 'AT THE FOREST' : 'AT THE MINES')), cw / 2, 68);
     p.btns.forEach(function (b) {
       const here = !mv && lvl === b.dest, going = mv && dest === b.dest;
       let col = '#1f9d55', label = b.label, sub = '';
@@ -5793,11 +6073,15 @@ AFRAME.registerComponent('gt-elevator', {
       g.fillStyle = '#ffffff'; g.font = 'bold ' + (label.length > 11 ? 30 : 34) + 'px Arial';
       g.fillText(label, mid, cy - (sub ? 11 : 0));
       if (sub) { g.font = 'bold 17px Arial'; g.fillStyle = '#d8ecff'; g.fillText(sub, mid, cy + 22); }
-      if (p.kind === 'cab') {                       // arrow
-        const ax = b.x0 + 36; g.fillStyle = '#ffffff'; g.beginPath();
-        if (b.dest === 'top') { g.moveTo(ax, cy - 16); g.lineTo(ax + 16, cy + 11); g.lineTo(ax - 16, cy + 11); }
-        else { g.moveTo(ax, cy + 16); g.lineTo(ax + 16, cy - 11); g.lineTo(ax - 16, cy - 11); }
-        g.closePath(); g.fill();
+      if (p.kind === 'cab') {                       // arrows
+        const ax = b.x0 + 36; g.fillStyle = '#ffffff';
+        const tri = function (oy, upward) {
+          g.beginPath();
+          if (upward) { g.moveTo(ax, cy + oy - 13); g.lineTo(ax + 15, cy + oy + 9); g.lineTo(ax - 15, cy + oy + 9); }
+          else { g.moveTo(ax, cy + oy + 13); g.lineTo(ax + 15, cy + oy - 9); g.lineTo(ax - 15, cy + oy - 9); }
+          g.closePath(); g.fill();
+        };
+        if (b.arrow === 'up') tri(0, true); else if (b.arrow === 'down') tri(0, false); else { tri(-11, false); tri(11, false); }
       }
     });
     g.fillStyle = '#baffc9'; g.font = 'bold 18px Arial';
@@ -5820,16 +6104,73 @@ AFRAME.registerComponent('gt-elevator', {
 
   gc: function () { const c = document.getElementById('computer'); return c && c.components['gt-computer']; },
 
-  /* ---- send the cab to 'top' or 'bottom'. Returns false if it cannot go. ---- */
+  /* ---- send the cab to 'top', 'bottom' or 'mines'. Returns false if it cannot go. ---- */
   go: function (dest) {
     if (this.moving || dest === this.level) return false;
     this.rig = this.rig || document.getElementById('rig');
     if (!this.rig) return false;
-    const rp = this.rig.object3D.position, d = Math.hypot(rp.x - this.X, rp.z - this.Z);
-    this.rider = d < 1.35 && Math.abs(rp.y - this.y) < 0.8;            // only people standing in the cab ride along
-    this.from = this.y; this.to = dest === 'top' ? this.TOP : this.BOT; this.dest = dest; this.t = 0; this.moving = true;
-    this.hum(true); this.refresh();
+    const rp = this.rig.object3D.position, c = this.center();
+    this.rider = Math.hypot(rp.x - c.x, rp.z - c.z) < 1.35 && Math.abs(rp.y - this.y) < 0.8;   // only people standing in the cab ride along
+    const i = this.ORDER.indexOf(this.level), j = this.ORDER.indexOf(dest), s = j > i ? 1 : -1;
+    this.queue = [];
+    for (let k = i + s; ; k += s) { this.queue.push(this.ORDER[k]); if (k === j) break; }   // treehouse <-> mines goes through the forest
+    this.dest = dest; this.moving = true;
+    this.hum(true); this.nextLeg(); this.refresh();
     return true;
+  },
+
+  nextLeg: function () {
+    const leg = this.queue.shift(); this.leg = leg; this.from = this.y; this.t = 0;
+    if ((this.level === 'bottom' && leg === 'mines') || (this.level === 'mines' && leg === 'bottom')) {
+      this.mode = 'deep';
+      this.deep = { t: 0, switched: false, out: 0.9, black: this.rider ? 2.2 : 0.3, inn: this.rider ? 1.0 : 0 };
+    } else {
+      this.mode = 'ride'; this.to = leg === 'top' ? this.TOP : this.BOT;
+    }
+  },
+
+  finishLeg: function () {
+    this.level = this.leg;
+    if (this.queue.length) { this.nextLeg(); }
+    else { this.moving = false; this.rider = false; this.hum(false); this.ding(); }
+    this.refresh();
+  },
+
+  setFade: function (o) {
+    if (!this.fadeMesh) {
+      if (o <= 0) return;
+      const head = document.getElementById('head'); if (!head || !head.object3D) return;
+      const T = AFRAME.THREE;
+      this.fadeMesh = new T.Mesh(new T.SphereGeometry(0.4, 12, 8),
+        new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, side: T.BackSide, depthTest: false, depthWrite: false, fog: false }));
+      this.fadeMesh.renderOrder = 9999; this.fadeMesh.frustumCulled = false; this.fadeMesh.visible = false;
+      head.object3D.add(this.fadeMesh);
+    }
+    this.fadeMesh.material.opacity = o; this.fadeMesh.visible = o > 0.001;
+  },
+
+  tickDeep: function (dt) {
+    const D = this.deep, tot = D.out + D.black + D.inn;
+    D.t += dt;
+    if (!D.switched) {
+      const down = this.leg === 'mines', f = Math.min(1, D.t / D.out);
+      this.y = this.from + (down ? -0.8 : 0.8) * f;                // the cab sinks (or rises) while the screen fades
+      if (D.t >= D.out) {
+        D.switched = true;
+        this.site = down ? 'mines' : 'main'; this.y = this.BOT;     // the cab is now at the other station
+        if (this.rider) {
+          const c = this.center(), rp = this.rig.object3D.position, gm = this.rig.components['gorilla-move'];
+          rp.set(c.x, this.y, c.z);
+          if (gm) { gm.velocity.set(0, 0, 0); gm.previousHands.left = null; gm.previousHands.right = null; }
+        }
+      }
+    }
+    if (this.rider) {
+      let o;
+      if (D.t < D.out) o = D.t / D.out; else if (D.t < D.out + D.black) o = 1; else o = 1 - (D.t - D.out - D.black) / D.inn;
+      this.setFade(Math.max(0, Math.min(1, o)));
+    }
+    if (D.t >= tot) { this.setFade(0); this.y = this.BOT; this.finishLeg(); }
   },
 
   press: function (p, b, hand) {
@@ -5894,25 +6235,28 @@ AFRAME.registerComponent('gt-elevator', {
     if (!this.rig) { this.rig = document.getElementById('rig'); if (!this.rig) return; }
     const rp = this.rig.object3D.position, gm = this.rig.components['gorilla-move'];
 
-    /* ---- move the cab (smooth start and stop) ---- */
+    /* ---- move the cab ---- */
     if (this.moving) {
-      this.t += dt;
-      const u = Math.min(1, this.t / this.DUR), s = u * u * u * (u * (u * 6 - 15) + 10);
-      this.y = this.from + (this.to - this.from) * s;
-      if (u >= 1) {
-        this.moving = false; this.level = this.dest; this.y = this.to;
-        this.hum(false); this.ding(); this.refresh();
-      }
+      if (this.mode === 'ride') {                          // treehouse <-> forest: smooth start and stop
+        this.t += dt;
+        const u = Math.min(1, this.t / this.DUR), s = u * u * u * (u * (u * 6 - 15) + 10);
+        this.y = this.from + (this.to - this.from) * s;
+        if (u >= 1) { this.y = this.to; this.finishLeg(); }
+      } else this.tickDeep(dt);                            // forest <-> mines: fade and switch maps
     }
-    this.cab.position.y = this.y;
+    const m = this.site === 'mines';
+    this.cab.position.set(m ? this.mxl : 0, this.y, m ? this.mzl : 0);
     const atTop = !this.moving && this.level === 'top';
     this.rope.visible = !atTop;
 
-    const dx = rp.x - this.X, dz = rp.z - this.Z, d = Math.hypot(dx, dz);
+    const c = this.center();
     if (this.rider && this.moving) {                       // riders stay inside the cab
-      if (d > this.RIDE) { rp.x = this.X + dx / d * this.RIDE; rp.z = this.Z + dz / d * this.RIDE; }
-      if (rp.y < this.y) rp.y = this.y;
-    } else if (!atTop && rp.y > 5.2 && d < this.GATE) {   // nobody walks into the open shaft on the treehouse deck
+      const cx = rp.x - c.x, cz = rp.z - c.z, cd = Math.hypot(cx, cz);
+      if (cd > this.RIDE) { rp.x = c.x + cx / cd * this.RIDE; rp.z = c.z + cz / cd * this.RIDE; }
+      if (this.mode === 'deep') rp.y = this.y; else if (rp.y < this.y) rp.y = this.y;
+    }
+    const dx = rp.x - this.X, dz = rp.z - this.Z, d = Math.hypot(dx, dz);
+    if (!atTop && !(this.rider && this.moving) && rp.y > 5.2 && d < this.GATE) {   // nobody walks into the open shaft on the deck
       const nx = d > 0.001 ? dx / d : 0, nz = d > 0.001 ? dz / d : 1;
       rp.x = this.X + nx * this.GATE; rp.z = this.Z + nz * this.GATE;
       if (gm) { const into = gm.velocity.x * nx + gm.velocity.z * nz; if (into < 0) { gm.velocity.x -= into * nx; gm.velocity.z -= into * nz; } }
@@ -5922,7 +6266,8 @@ AFRAME.registerComponent('gt-elevator', {
     if (sig !== this.sig) { this.sig = sig; this.refresh(); }
 
     /* ---- hands touching the buttons (VR) ---- */
-    if (d > 7) { this.st[0].last = this.st[1].last = -1; return; }
+    const dm = Math.hypot(rp.x - this.MX, rp.z - this.MZ);
+    if (d > 7 && dm > 7) { this.st[0].last = this.st[1].last = -1; return; }
     for (let h = 0; h < 2; h++) {
       if (!this.hands[h]) this.hands[h] = document.getElementById(h ? 'rightHand' : 'leftHand');
       const el = this.hands[h], st = this.st[h];
