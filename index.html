@@ -89,6 +89,8 @@
     <!-- Big Crystal Cavern map (you are teleported here from the jungle caves) -->
     <a-entity cave-world></a-entity>
     <a-entity mines-world></a-entity>
+    <!-- Mines equipment: backpack, pickaxe, minable gems, gem bin (only exists inside the mines) -->
+    <a-entity mines-gear></a-entity>
     <!-- Winter + Christmas: snow, falling snow, decorations (decorations end Dec 26 2026) -->
     <a-entity winter-world></a-entity>
 
@@ -4787,7 +4789,7 @@
         if (musicOn) startMusic(); else stopMusic();
         updateButton();
       });
-      window.JungleAudio = { start: startMusic, playSurface };
+      window.JungleAudio = { start: startMusic, playSurface, getCtx: function () { return ctx; } };
       const scene = document.querySelector('a-scene');
       const show = () => { toggle.style.display = 'block'; };
       if (scene.hasLoaded) show(); else scene.addEventListener('loaded', show);
@@ -6053,7 +6055,7 @@ AFRAME.registerComponent('mines-world', {
     const crates = [];
     for (let tries = 0; tries < 120 && crates.length < 9; tries++) {
       const a = rng() * 6.283, r = 5.5 + rng() * 7, x = Math.cos(a) * r, z = Math.sin(a) * r;
-      if (Math.min(Math.abs(x), Math.abs(z)) < 3.8) continue;
+      if (Math.min(Math.abs(x), Math.abs(z)) < 3.8 || Math.hypot(x + 7.5, z - 7.5) < 4.8) continue;   // (keeps the Equipment section clear)
       const s = 0.7 + rng() * 0.5;
       crates.push({ x: x, y: mineFloorLocal(x, z) + s / 2, z: z, ry: rng() * 6.28, sx: s, sy: s, sz: s, c: pick(['#8a6238', '#7a5530', '#9a7040']) });
       if (obstacles) obstacles.push({ x: M.x + x, z: M.z + z, r: s * 0.75 });
@@ -6511,5 +6513,598 @@ AFRAME.registerComponent('gt-elevator', {
 });
 
 </script>
+<script>
+/* ==================================================================
+   MINES: EQUIPMENT + MINING
+   - An EQUIPMENT section near the elevator station with two touch buttons that spawn a free
+     BACKPACK and a free PICKAXE, plus a GEM BIN where you dump your backpack for coins.
+   - Gem clusters are scattered around the mines. Hit one with the pickaxe 3 times: it cracks
+     a bit more each time, then breaks and drops one gem.
+   - Everything is grabbed with the GRIP button (hold it to hold the item, let go to drop it):
+       backpack: let go with your hand behind your back to wear it. Let go anywhere else to drop it.
+       gem:      let go with your hand behind your back to put it in the worn backpack
+                 (10 max). No backpack on, or a full one, and the gem just falls.
+       dump:     tip the backpack upside down. Over the GEM BIN every gem sells for 10 coins;
+                 anywhere else the gems spill on the floor. (You can also touch SELL GEMS.)
+   - Leave the mines and the backpack, pickaxe and any gems are gone.
+   - These items are only on YOUR screen (other players don't see them).
+   ================================================================== */
+(function () {
+  const GEM_VALUE = 10, PACK_MAX = 10, REGROW_MS = 120000;
+  const GEM_COLORS = ['#ff4d6d', '#4db8ff', '#4dff9a', '#ffd23f', '#c77dff'];
+  const EQ = { x: -7.5, z: 7.5 };                    // where the Equipment section stands (mines-local, off the tracks)
+
+  /* ---------------- sounds (WebAudio, no files needed) ---------------- */
+  let fallbackCtx = null, noiseBuf = null;
+  function ac() {
+    const J = window.JungleAudio;
+    let c = J && J.getCtx && J.getCtx();
+    if (!c) { try { fallbackCtx = fallbackCtx || new (window.AudioContext || window.webkitAudioContext)(); c = fallbackCtx; } catch (e) { return null; } }
+    if (c.state === 'suspended') { try { c.resume(); } catch (e) {} }
+    return c;
+  }
+  function tone(f, dur, type, vol, slide, delay) {
+    const c = ac(); if (!c) return;
+    const t = c.currentTime + (delay || 0), o = c.createOscillator(), g = c.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol || 0.15, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.03);
+  }
+  function noise(dur, vol, hp, delay) {
+    const c = ac(); if (!c) return;
+    if (!noiseBuf) { noiseBuf = c.createBuffer(1, c.sampleRate, c.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    const t = c.currentTime + (delay || 0), s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+    s.buffer = noiseBuf; f.type = 'highpass'; f.frequency.value = hp || 1000;
+    g.gain.setValueAtTime(vol || 0.2, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f); f.connect(g); g.connect(c.destination); s.start(t, Math.random() * 0.5, dur + 0.02);
+  }
+  const SFX = {
+    tink: function () { tone(1900 + Math.random() * 300, 0.09, 'triangle', 0.16, -700); tone(2900, 0.05, 'sine', 0.08); noise(0.04, 0.2, 3000); },
+    crack: function (level) {                                              // gets longer and louder every hit
+      const n = level === 1 ? 3 : 7, loud = level === 1 ? 0.22 : 0.34;
+      for (let i = 0; i < n; i++) noise(0.025 + Math.random() * 0.02, loud, 1800 + Math.random() * 2500, i * (level === 1 ? 0.04 : 0.035) + Math.random() * 0.02);
+      if (level > 1) tone(140, 0.3, 'sawtooth', 0.09, -60, 0.02);
+    },
+    shatter: function () {
+      noise(0.4, 0.4, 1200); tone(90, 0.25, 'sine', 0.3, -40);
+      [2100, 2600, 3200, 3900, 4600].forEach(function (f, i) { tone(f, 0.28, 'sine', 0.1, -300, i * 0.025 + Math.random() * 0.02); });
+    },
+    pickup: function () { tone(900, 0.1, 'sine', 0.12, 400); },
+    spawn: function () { tone(300, 0.18, 'triangle', 0.14, 350); },
+    equip: function () { noise(0.18, 0.14, 500); tone(220, 0.12, 'sine', 0.1, 80); },
+    drop: function () { tone(160, 0.1, 'sine', 0.12, -60); },
+    full: function () { tone(190, 0.22, 'sawtooth', 0.1, -50); },
+    store: function () { tone(1200, 0.08, 'sine', 0.12, 200); tone(1600, 0.1, 'sine', 0.08, 0, 0.05); },
+    coin: function () { tone(988, 0.08, 'square', 0.07); tone(1319, 0.22, 'square', 0.07, 0, 0.08); }
+  };
+
+  function segDist(a, b, c) {                          // distance from point c to the segment a-b
+    const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z, l2 = abx * abx + aby * aby + abz * abz;
+    let t = l2 > 1e-9 ? ((c.x - a.x) * abx + (c.y - a.y) * aby + (c.z - a.z) * abz) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const dx = a.x + abx * t - c.x, dy = a.y + aby * t - c.y, dz = a.z + abz * t - c.z;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  AFRAME.registerComponent('mines-gear', {
+    init: function () {
+      const T = AFRAME.THREE, self = this;
+      this.built = false; this.items = []; this.nodes = []; this.fx = [];
+      this.pack = null; this.axe = null; this.holding = [null, null];
+      this.msg = ''; this.msgAt = 0; this.dirty = true; this.lastDraw = 0; this.openedAt = performance.now(); this.pourT = 0;
+      this.rigEl = document.getElementById('rig'); this.headEl = document.getElementById('head');
+      this.hands = [document.getElementById('leftHand'), document.getElementById('rightHand')];
+      this.hp = [new T.Vector3(), new T.Vector3()]; this.hprev = [new T.Vector3(), new T.Vector3()];
+      this.hv = [new T.Vector3(), new T.Vector3()]; this.hready = [false, false];
+      this.v1 = new T.Vector3(); this.v2 = new T.Vector3(); this.v3 = new T.Vector3(); this.q1 = new T.Quaternion();
+      this.headPos = new T.Vector3(); this.back = new T.Vector3(); this.yaw = 0;
+      this.tip = new T.Vector3(); this.axePrev = new T.Vector3(); this.axePrevOk = false;
+      this.touch = [{ last: -1, t: 0 }, { last: -1, t: 0 }];
+      this.onGrip = []; this.onRel = [];
+      this.hands.forEach(function (h, i) {
+        self.onGrip[i] = function () { self.gripDown(i); };
+        self.onRel[i] = function () { self.gripUp(i); };
+        if (h) { h.addEventListener('gripdown', self.onGrip[i]); h.addEventListener('gripup', self.onRel[i]); }
+      });
+    },
+    remove: function () {
+      const self = this;
+      this.hands.forEach(function (h, i) { if (h) { h.removeEventListener('gripdown', self.onGrip[i]); h.removeEventListener('gripup', self.onRel[i]); } });
+    },
+
+    /* ================= building the section, the gems and the items ================= */
+    toWorld: function (x, y, z) { return this.sec.localToWorld(new AFRAME.THREE.Vector3(x, y, z)); },
+    say: function (m) { this.msg = m; this.msgAt = performance.now(); this.dirty = true; },
+    buzz: function (h) {
+      const c = document.getElementById('computer'), gc = c && c.components['gt-computer'];
+      if (gc) { try { gc.buzz(h); } catch (e) {} }
+    },
+    coins: function (n) {
+      const P = window.JungleProfile;
+      if (P && P.set) P.set({ coins: P.coins + n });
+    },
+
+    build: function () {
+      const T = AFRAME.THREE, self = this, M = window.JungleMines;
+      const lam = function (c, e) { return new T.MeshLambertMaterial({ color: c, emissive: e || 0x000000, flatShading: true }); };
+      const root = this.root = new T.Group(); this.el.object3D.add(root);
+
+      /* ---- the Equipment section ---- */
+      const wx = M.x + EQ.x, wz = M.z + EQ.z, wy = M.floorAt(wx, wz);
+      this.floorY = wy;
+      const sec = this.sec = new T.Group();
+      sec.position.set(wx, wy, wz); sec.rotation.y = Math.atan2(-EQ.x, -EQ.z);       // faces the middle of the mines
+      root.add(sec);
+      const wood = lam(0x6b4a2f, 0x1c1208), dark = lam(0x4a3220, 0x120b05), iron = lam(0x6b747c, 0x101214);
+      const box = function (w, h, d, mat, x, y, z, parent) {
+        const m = new T.Mesh(new T.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); (parent || sec).add(m); return m;
+      };
+      box(3.5, 2.7, 0.1, dark, 0, 1.35, -0.9);                                       // back board
+      box(3.2, 0.9, 0.7, wood, 0, 0.45, -0.5);                                       // counter
+      box(3.3, 0.08, 0.8, dark, 0, 0.92, -0.5);                                      // counter top
+      [-1.75, 1.75].forEach(function (x) { box(0.16, 2.9, 0.16, wood, x, 1.45, -0.7); });
+      box(3.9, 0.2, 0.24, wood, 0, 2.85, -0.7);                                      // top beam
+      [-1.75, 1.75].forEach(function (x) {                                           // glowing lanterns
+        const l = new T.Mesh(new T.BoxGeometry(0.2, 0.3, 0.2), new T.MeshBasicMaterial({ color: 0xffc260 }));
+        l.position.set(x, 2.5, -0.35); sec.add(l);
+      });
+      const pad = new T.Mesh(new T.CylinderGeometry(1.0, 1.0, 0.04, 20), lam(0x3b2b1a, 0x140d06));   // spawn pad
+      pad.position.set(0, 0.02, 1.25); sec.add(pad);
+      const ring = new T.Mesh(new T.TorusGeometry(0.97, 0.025, 6, 28), new T.MeshBasicMaterial({ color: 0xffd23f }));
+      ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.05, 1.25); sec.add(ring);
+
+      const textPlane = function (w, h, cw, ch, draw, x, y, z) {
+        const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+        const tx = new T.CanvasTexture(cv); if (T.SRGBColorSpace) tx.colorSpace = T.SRGBColorSpace;
+        const m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ map: tx, toneMapped: false }));
+        m.position.set(x, y, z); sec.add(m);
+        const o = { mesh: m, cv: cv, g: cv.getContext('2d'), tx: tx }; if (draw) draw(o.g, cw, ch); tx.needsUpdate = true; return o;
+      };
+      const rr = function (g, x, y, w, h, r) {
+        g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+        g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+      };
+      this.rr = rr;
+      textPlane(1.9, 0.5, 512, 136, function (g, w, h) {                              // EQUIPMENT sign
+        g.fillStyle = '#3a2614'; rr(g, 0, 0, w, h, 18); g.fill();
+        g.strokeStyle = '#ffd23f'; g.lineWidth = 6; rr(g, 4, 4, w - 8, h - 8, 16); g.stroke();
+        g.fillStyle = '#ffd23f'; g.font = 'bold 74px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('EQUIPMENT', w / 2, h / 2 + 4);
+      }, 0, 2.5, -0.62);
+      // the touch screen over the counter
+      this.PW = 1.5; this.PH = 0.984; this.PCW = 640; this.PCH = 420;
+      this.panelObj = textPlane(this.PW, this.PH, this.PCW, this.PCH, null, 0, 1.5, -0.3);
+      this.panel = this.panelObj.mesh;
+
+      /* ---- the gem bin ---- */
+      const bin = new T.Group(); bin.position.set(2.9, 0, 0.5); sec.add(bin);
+      box(1.1, 0.08, 1.1, dark, 0, 0.04, 0, bin);
+      box(1.1, 0.75, 0.08, wood, 0, 0.4, -0.51, bin); box(1.1, 0.75, 0.08, wood, 0, 0.4, 0.51, bin);
+      box(0.08, 0.75, 1.1, wood, -0.51, 0.4, 0, bin); box(0.08, 0.75, 1.1, wood, 0.51, 0.4, 0, bin);
+      const pileMats = GEM_COLORS.map(function (c) { return new T.MeshLambertMaterial({ color: c, emissive: c, emissiveIntensity: 0.5, flatShading: true }); });
+      for (let i = 0; i < 9; i++) {
+        const m = new T.Mesh(new T.OctahedronGeometry(1, 0), pileMats[i % 5]);
+        m.scale.set(0.09, 0.14, 0.09); m.position.set((Math.random() - 0.5) * 0.7, 0.2 + Math.random() * 0.1, (Math.random() - 0.5) * 0.7); m.rotation.set(Math.random() * 3, Math.random() * 3, 0); bin.add(m);
+      }
+      box(0.1, 1.9, 0.1, wood, 0.5, 0.95, -0.55, bin);
+      const bsign = textPlane(1.3, 0.6, 384, 176, function (g, w, h) {
+        g.fillStyle = '#3a2614'; rr(g, 0, 0, w, h, 16); g.fill();
+        g.strokeStyle = '#7cff9b'; g.lineWidth = 6; rr(g, 4, 4, w - 8, h - 8, 14); g.stroke();
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillStyle = '#7cff9b'; g.font = 'bold 60px Arial'; g.fillText('GEM BIN', w / 2, 52);
+        g.fillStyle = '#ffffff'; g.font = 'bold 28px Arial'; g.fillText('TIP YOUR BACKPACK OVER IT', w / 2, 100);
+        g.fillStyle = '#ffe14d'; g.fillText('10 COINS PER GEM', w / 2, 140);
+      }, 2.9, 1.75, 0.5);
+      bsign.mesh.rotation.y = 0;
+      sec.updateWorldMatrix(true, true);
+      this.binW = this.toWorld(2.9, 0, 0.5);          // centre of the bin on the floor (world)
+      this.binTop = wy + 0.78;
+
+      // the stall and the bin are solid for your body
+      const world = (document.querySelector('[jungle-world]') || {}).components;
+      const obstacles = world && world['jungle-world'] ? world['jungle-world'].treeObstacles : null;
+      if (obstacles) {
+        [[-1.1, -0.5, 0.6], [0, -0.5, 0.6], [1.1, -0.5, 0.6], [-1.75, -0.7, 0.2], [1.75, -0.7, 0.2], [2.9, 0.5, 0.7]].forEach(function (o) {
+          const p = self.toWorld(o[0], 0, o[1]); obstacles.push({ x: p.x, z: p.z, r: o[2] });
+        });
+      }
+
+      /* ---- gem clusters to mine ---- */
+      const parts = [{ s: [0.2, 0.34, 0.2], p: [0, 0, 0], r: [0, 0, 0] }, { s: [0.11, 0.2, 0.11], p: [0.17, -0.09, 0.05], r: [0, 0, -0.5] },
+                     { s: [0.1, 0.17, 0.1], p: [-0.14, -0.1, -0.06], r: [0, 0, 0.55] }];
+      const pos = [], nor = [], m4 = new T.Matrix4(), eul = new T.Euler(), qq = new T.Quaternion(), pv = new T.Vector3(), sv = new T.Vector3();
+      parts.forEach(function (pt) {
+        const g0 = new T.OctahedronGeometry(1, 0), g = g0.index ? g0.toNonIndexed() : g0;
+        m4.compose(pv.set(pt.p[0], pt.p[1], pt.p[2]), qq.setFromEuler(eul.set(pt.r[0], pt.r[1], pt.r[2])), sv.set(pt.s[0], pt.s[1], pt.s[2]));
+        g.applyMatrix4(m4);
+        const pa = g.attributes.position.array, na = g.attributes.normal.array;
+        for (let i = 0; i < pa.length; i++) { pos.push(pa[i]); nor.push(na[i]); }
+      });
+      this.clusterGeo = new T.BufferGeometry();
+      this.clusterGeo.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
+      this.clusterGeo.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
+      this.gemMats = GEM_COLORS.map(function (c) { return new T.MeshLambertMaterial({ color: c, emissive: c, emissiveIntensity: 0.6, flatShading: true }); });
+      this.gemGeo = new T.OctahedronGeometry(1, 0);
+      this.crackGeo = new T.CylinderGeometry(1, 1, 1, 4);
+      this.crackMat = new T.MeshBasicMaterial({ color: 0x0c0612 });
+      this.sparkGeo = new T.OctahedronGeometry(0.03, 0);
+
+      let seed = 90210; const rnd = function () { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      const hit = obstacles ? obstacles.filter(function (o) { return o.z < M.z + 60 && o.z > M.z - 60 && Math.abs(o.x - M.x) < 60; }) : [];
+      for (let tries = 0; tries < 600 && this.nodes.length < 42; tries++) {
+        const a = rnd() * Math.PI * 2, r = 9 + Math.sqrt(rnd()) * 31, lx = Math.cos(a) * r, lz = Math.sin(a) * r;
+        if (Math.min(Math.abs(lx), Math.abs(lz)) < 2.4 && r < 37) continue;           // keep the tracks clear
+        if (Math.hypot(lx - EQ.x, lz - EQ.z) < 5.5) continue;                          // and the Equipment section
+        const gx = M.x + lx, gz = M.z + lz;
+        let bad = false;
+        for (let i = 0; i < hit.length; i++) if (Math.hypot(gx - hit[i].x, gz - hit[i].z) < hit[i].r + 0.8) { bad = true; break; }
+        if (bad) continue;
+        const ci = this.nodes.length % 5, gy = M.floorAt(gx, gz) + 0.34;
+        const g = new T.Group(); g.position.set(gx, gy, gz); g.rotation.y = rnd() * 6.28;
+        const mesh = new T.Mesh(this.clusterGeo, this.gemMats[ci]); g.add(mesh); root.add(g);
+        this.nodes.push({ g: g, mesh: mesh, ci: ci, pos: new T.Vector3(gx, gy + 0.04, gz), hits: 0, cd: 0, shake: 0, broken: false, regrowAt: 0, cracks: [] });
+      }
+      this.built = true;
+    },
+
+    /* ================= gems: cracks, breaking, drops ================= */
+    surf: function (d) {                                   // a direction -> a point on the main crystal's surface
+      const k = 1 / (Math.abs(d.x) + Math.abs(d.y) + Math.abs(d.z) + 1e-6);
+      return new AFRAME.THREE.Vector3(d.x * k * 0.2 * 1.03, d.y * k * 0.34 * 1.03, d.z * k * 0.2 * 1.03);
+    },
+    addCracks: function (n, steps, ang) {                  // (called with the node as `this.curNode`)
+      const T = AFRAME.THREE, node = this.curNode, up = new T.Vector3(0, 1, 0);
+      for (let c = 0; c < n; c++) {
+        let d = new T.Vector3(Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5);
+        if (d.lengthSq() < 0.01) d.set(0.3, 0.5, 0.2);
+        d.normalize();
+        for (let s = 0; s < steps; s++) {
+          const nd = d.clone().add(new T.Vector3((Math.random() - 0.5) * ang, (Math.random() - 0.5) * ang, (Math.random() - 0.5) * ang)).normalize();
+          const a = this.surf(d), b = this.surf(nd), len = a.distanceTo(b);
+          if (len > 0.001) {
+            const m = new T.Mesh(this.crackGeo, this.crackMat);
+            m.position.copy(a).add(b).multiplyScalar(0.5);
+            m.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
+            m.scale.set(0.006, len * 1.15, 0.006);
+            node.g.add(m); node.cracks.push(m);
+          }
+          d = nd;
+        }
+      }
+    },
+    clearCracks: function (node) { node.cracks.forEach(function (m) { node.g.remove(m); }); node.cracks.length = 0; },
+    burst: function (p, ci, n, speed) {
+      const T = AFRAME.THREE;
+      for (let i = 0; i < n; i++) {
+        const m = new T.Mesh(this.sparkGeo, this.gemMats[ci]); m.position.copy(p); this.root.add(m);
+        this.fx.push({ m: m, v: new T.Vector3((Math.random() - 0.5) * speed, Math.random() * speed * 0.9 + 0.5, (Math.random() - 0.5) * speed), life: 0.55 + Math.random() * 0.3 });
+      }
+    },
+    hitGem: function (node) {
+      node.hits++; node.cd = 0.5; node.shake = 0.3;
+      this.curNode = node;
+      SFX.tink();
+      if (node.hits >= 3) { this.breakGem(node); return; }
+      SFX.crack(node.hits);
+      if (node.hits === 1) this.addCracks(2, 3, 0.7);
+      else { node.cracks.forEach(function (m) { m.scale.x *= 1.8; m.scale.z *= 1.8; m.scale.y *= 1.25; }); this.addCracks(3, 4, 1.0); }
+      this.burst(node.pos, node.ci, 4, 1.6);
+    },
+    breakGem: function (node) {
+      node.broken = true; node.g.visible = false; node.regrowAt = performance.now() + REGROW_MS;
+      this.clearCracks(node);
+      SFX.shatter();
+      this.burst(node.pos, node.ci, 14, 2.6);
+      const to = new AFRAME.THREE.Vector3(window.JungleMines.x - node.pos.x, 0, window.JungleMines.z - node.pos.z).normalize().multiplyScalar(0.8);
+      this.spawnGem(node.pos, node.ci, to.add(new AFRAME.THREE.Vector3(0, 1.2, 0)));    // one gem drops (tossed a little toward the middle)
+    },
+    spawnGem: function (p, ci, vel) {
+      const T = AFRAME.THREE;
+      const m = new T.Mesh(this.gemGeo, this.gemMats[ci]); m.scale.set(0.055, 0.09, 0.055); m.position.copy(p); this.root.add(m);
+      const it = { kind: 'gem', ci: ci, obj: m, state: 'free', vel: new T.Vector3().copy(vel || new T.Vector3()), grab: 0.17, rest: 0.07, hand: -1, sold: false, born: performance.now() };
+      this.items.push(it);
+      const loose = this.items.filter(function (i) { return i.kind === 'gem' && i.state === 'free'; });
+      if (loose.length > 60) this.removeItem(loose[0]);
+      return it;
+    },
+    removeItem: function (it) {
+      const i = this.items.indexOf(it); if (i >= 0) this.items.splice(i, 1);
+      if (it.obj.parent) it.obj.parent.remove(it.obj);
+      if (this.holding[0] === it) this.holding[0] = null;
+      if (this.holding[1] === it) this.holding[1] = null;
+      if (this.pack === it) this.pack = null;
+      if (this.axe === it) this.axe = null;
+    },
+
+    /* ================= the backpack and the pickaxe ================= */
+    makePack: function () {
+      const T = AFRAME.THREE, g = new T.Group();
+      const leather = new T.MeshLambertMaterial({ color: 0x8a5a30, emissive: 0x1c1208, flatShading: true });
+      const flapM = new T.MeshLambertMaterial({ color: 0x6a4020, emissive: 0x140b04, flatShading: true });
+      const add = function (w, h, d, mat, x, y, z) { const m = new T.Mesh(new T.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); g.add(m); };
+      add(0.28, 0.36, 0.14, leather, 0, 0, 0);
+      add(0.29, 0.12, 0.15, flapM, 0, 0.15, 0);
+      add(0.2, 0.12, 0.04, new T.MeshLambertMaterial({ color: 0x9a6a38, flatShading: true }), 0, -0.07, 0.09);   // pocket (faces away from your back)
+      add(0.03, 0.3, 0.02, flapM, -0.09, 0, -0.08); add(0.03, 0.3, 0.02, flapM, 0.09, 0, -0.08);                  // straps
+      add(0.1, 0.025, 0.025, flapM, 0, 0.23, 0);                                                                  // carry loop
+      // little label that shows how full it is
+      const cv = document.createElement('canvas'); cv.width = 256; cv.height = 80;
+      const tx = new T.CanvasTexture(cv); if (T.SRGBColorSpace) tx.colorSpace = T.SRGBColorSpace;
+      const label = new T.Mesh(new T.PlaneGeometry(0.3, 0.094), new T.MeshBasicMaterial({ map: tx, transparent: true, toneMapped: false, side: T.DoubleSide }));
+      label.position.set(0, 0.36, 0); g.add(label);
+      return { group: g, label: label, cv: cv, tx: tx };
+    },
+    drawLabel: function (pk) {
+      const g = pk.cv.getContext('2d'), n = pk.gems.length;
+      g.clearRect(0, 0, 256, 80);
+      g.fillStyle = 'rgba(20,12,6,0.85)'; this.rr(g, 2, 2, 252, 76, 14); g.fill();
+      g.strokeStyle = n >= PACK_MAX ? '#ff6b6b' : '#7cff9b'; g.lineWidth = 4; this.rr(g, 2, 2, 252, 76, 14); g.stroke();
+      g.fillStyle = n >= PACK_MAX ? '#ff9b9b' : '#ffffff'; g.font = 'bold 36px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('GEMS ' + n + '/' + PACK_MAX, 128, 42);
+      pk.tx.needsUpdate = true;
+    },
+    makeAxe: function () {
+      const T = AFRAME.THREE, g = new T.Group();
+      const handleM = new T.MeshLambertMaterial({ color: 0x8a5a30, emissive: 0x1c1208, flatShading: true });
+      const ironM = new T.MeshLambertMaterial({ color: 0x9aa3ab, emissive: 0x15181a, flatShading: true });
+      const h = new T.Mesh(new T.CylinderGeometry(0.018, 0.022, 0.62, 7), handleM); h.rotation.x = Math.PI / 2; h.position.set(0, 0, -0.21); g.add(h);   // handle runs forward (-z)
+      const head = new T.Mesh(new T.BoxGeometry(0.05, 0.1, 0.06), ironM); head.position.set(0, 0, -0.52); g.add(head);
+      [1, -1].forEach(function (s) {                                                                                                                 // two pick points (up and down)
+        const c = new T.Mesh(new T.ConeGeometry(0.03, 0.2, 6), ironM); c.position.set(0, s * 0.14, -0.52); c.rotation.z = s > 0 ? 0 : Math.PI; g.add(c);
+      });
+      return g;
+    },
+    padPos: function (side) { return this.toWorld(side * 0.45, 0.45, 1.25); },
+    spawnPack: function () {
+      const T = AFRAME.THREE;
+      if (!this.pack) {
+        const o = this.makePack(), it = { kind: 'pack', obj: o.group, label: o.label, cv: o.cv, tx: o.tx, gems: [], state: 'free', vel: new T.Vector3(), grab: 0.32, rest: 0.19, hand: -1 };
+        this.root.add(o.group); this.items.push(it); this.pack = it; this.drawLabel(it);
+      } else this.release(this.pack);
+      const p = this.padPos(-1); this.pack.obj.position.copy(p); this.pack.obj.rotation.set(0, Math.atan2(-EQ.x, -EQ.z), 0); this.pack.vel.set(0, 0, 0); this.pack.state = 'free';
+      SFX.spawn(); this.say('BACKPACK READY - GRAB IT WITH GRIP');
+    },
+    spawnAxe: function () {
+      const T = AFRAME.THREE;
+      if (!this.axe) {
+        const g = this.makeAxe(), it = { kind: 'axe', obj: g, state: 'free', vel: new T.Vector3(), grab: 0.36, rest: 0.05, hand: -1 };
+        this.root.add(g); this.items.push(it); this.axe = it;
+      } else this.release(this.axe);
+      const p = this.padPos(1); this.axe.obj.position.copy(p); this.axe.obj.rotation.set(0, Math.atan2(-EQ.x, -EQ.z), Math.PI / 2); this.axe.vel.set(0, 0, 0); this.axe.state = 'free';
+      SFX.spawn(); this.say('PICKAXE READY - GRAB IT WITH GRIP');
+    },
+    release: function (it) {                               // take an item out of a hand (or off the back) without dropping it anywhere special
+      if (it.state === 'held') { this.holding[it.hand] = null; this.root.attach(it.obj); }
+      it.state = 'free'; it.hand = -1;
+    },
+    sellAll: function () {
+      const pk = this.pack;
+      if (!pk) { this.say('YOU NEED A BACKPACK FIRST'); SFX.full(); return; }
+      const n = pk.gems.length;
+      if (!n) { this.say('YOUR BACKPACK IS EMPTY'); SFX.full(); return; }
+      pk.gems.length = 0; this.drawLabel(pk);
+      this.coins(n * GEM_VALUE); SFX.coin(); this.say('SOLD ' + n + ' GEM' + (n > 1 ? 'S' : '') + ': +' + (n * GEM_VALUE) + ' COINS');
+    },
+
+    /* ================= grabbing, wearing, storing ================= */
+    gripDown: function (h) {
+      if (!this.built || !this.hready[h] || this.holding[h]) return;
+      const hp = this.hp[h]; let best = null, bd = 0;
+      this.items.forEach(function (it) {
+        if (it.state !== 'free') return;
+        const d = it.obj.position.distanceTo(hp) - it.grab;
+        if (d < bd) { bd = d; best = it; }
+      });
+      const pk = this.pack;
+      if (pk && pk.state === 'worn') { const d = this.back.distanceTo(hp) - 0.32; if (d < bd) { bd = d; best = pk; } }     // pull it off your back
+      if (!best) return;
+      this.take(best, h);
+    },
+    take: function (it, h) {
+      this.hands[h].object3D.add(it.obj);                  // rides in the hand
+      it.state = 'held'; it.hand = h; this.holding[h] = it; it.vel.set(0, 0, 0);
+      if (it.kind === 'gem') it.obj.position.set(0, 0, -0.07);
+      else if (it.kind === 'pack') { it.obj.position.set(0, -0.12, -0.1); it.obj.rotation.set(0, 0, 0); }
+      else { it.obj.position.set(0, 0, 0.02); it.obj.rotation.set(0, 0, 0); this.axePrevOk = false; }
+      SFX.pickup(); this.buzz(h);
+    },
+    gripUp: function (h) {
+      const it = this.holding[h]; if (!it) return;
+      const T = AFRAME.THREE;
+      this.holding[h] = null;
+      const p = this.v1; it.obj.getWorldPosition(p);
+      this.root.attach(it.obj);
+      it.obj.position.copy(p);
+      it.state = 'free'; it.hand = -1;
+      it.vel.copy(this.hv[h]); if (it.vel.length() > 6) it.vel.multiplyScalar(6 / it.vel.length());
+      const nearBack = this.back.distanceTo(this.hp[h]) < 0.38;
+      if (it.kind === 'pack') {
+        if (nearBack) { it.state = 'worn'; it.vel.set(0, 0, 0); SFX.equip(); this.say('BACKPACK ON'); }
+        else { it.obj.rotation.set(0, this.yaw, 0); SFX.drop(); }
+      } else if (it.kind === 'axe') {
+        it.obj.rotation.set(0, this.yaw, Math.PI / 2); SFX.drop(); this.axePrevOk = false;
+      } else {                                              // a gem
+        const pk = this.pack;
+        const dx = p.x - this.binW.x, dz = p.z - this.binW.z;
+        if (Math.sqrt(dx * dx + dz * dz) < 0.75 && p.y > this.binTop - 0.35) {          // let go over the bin: sold
+          this.coins(GEM_VALUE); SFX.coin(); this.say('+' + GEM_VALUE + ' COINS'); this.removeItem(it);
+        } else if (nearBack && pk && pk.state === 'worn') {
+          if (pk.gems.length < PACK_MAX) { pk.gems.push(it.ci); this.drawLabel(pk); SFX.store(); this.say('GEM IN BACKPACK ' + pk.gems.length + '/' + PACK_MAX); this.removeItem(it); }
+          else { SFX.full(); this.buzz(h); this.say('BACKPACK FULL! SELL YOUR GEMS'); }    // full: it just falls
+        } else if (nearBack && !(pk && pk.state === 'worn')) { this.say('PUT ON YOUR BACKPACK FIRST'); SFX.drop(); }
+        else SFX.drop();
+      }
+    },
+
+    /* ================= every frame ================= */
+    clearGear: function () {                               // you left the mines
+      const self = this;
+      this.items.slice().forEach(function (it) { self.removeItem(it); });
+      this.holding[0] = this.holding[1] = null; this.pack = null; this.axe = null;
+      this.fx.forEach(function (f) { if (f.m.parent) f.m.parent.remove(f.m); }); this.fx.length = 0;
+      this.nodes.forEach(function (n) { self.clearCracks(n); n.hits = 0; n.broken = false; n.g.visible = true; });
+    },
+
+    tick: function (time, dtMs) {
+      if (!this.built) { if (window.JungleMines && window.JungleMines.ready && this.rigEl) this.build(); return; }
+      const T = AFRAME.THREE, M = window.JungleMines, rig = this.rigEl.object3D.position;
+      if (!M.at(rig.x, rig.z)) { if (this.items.length || this.fx.length) this.clearGear(); return; }
+      const dt = Math.min(dtMs / 1000, 0.05); if (dt <= 0) return;
+      const now = performance.now();
+
+      /* hands: where they are and how fast they move */
+      for (let h = 0; h < 2; h++) {
+        const el = this.hands[h]; if (!el) continue;
+        el.object3D.getWorldPosition(this.hp[h]);
+        if (this.hready[h]) { this.v2.copy(this.hp[h]).sub(this.hprev[h]).multiplyScalar(1 / dt); this.hv[h].lerp(this.v2, 0.5); }
+        this.hprev[h].copy(this.hp[h]); this.hready[h] = true;
+      }
+      /* your back: behind and below your head */
+      if (this.headEl) {
+        this.headEl.object3D.getWorldPosition(this.headPos); this.headEl.object3D.getWorldQuaternion(this.q1);
+        this.v2.set(0, 0, -1).applyQuaternion(this.q1);
+        if (this.v2.x * this.v2.x + this.v2.z * this.v2.z > 0.04) this.yaw = Math.atan2(-this.v2.x, -this.v2.z);
+        this.back.set(this.headPos.x + Math.sin(this.yaw) * 0.26, this.headPos.y - 0.42, this.headPos.z + Math.cos(this.yaw) * 0.26);
+      }
+      /* a worn backpack rides on your back */
+      const pk = this.pack;
+      if (pk && pk.state === 'worn') { pk.obj.position.copy(this.back); pk.obj.rotation.set(0, this.yaw, 0); }
+
+      this.updateItems(dt, pk);
+      this.swing(dt);
+      this.updateNodes(dt, now);
+      this.updateFx(dt);
+      this.touchPanel(now);
+      if (now - this.lastDraw > 500) this.dirty = true;
+      if (this.dirty) this.drawPanel(now);
+    },
+
+    updateItems: function (dt, pk) {
+      const M = window.JungleMines, self = this;
+      this.items.slice().forEach(function (it) {
+        if (it.kind === 'pack') {                           // label: hidden on your back, faces you otherwise
+          it.label.visible = it.state !== 'worn';
+          if (it.label.visible && self.headEl) { it.label.lookAt(self.headPos); }
+        }
+        if (it.state !== 'free') return;
+        const p = it.obj.position;
+        it.vel.y -= 9.8 * dt;
+        p.addScaledVector(it.vel, dt);
+        M.clamp(p, it.vel);
+        const fl = M.floorAt(p.x, p.z) + it.rest;
+        if (p.y <= fl) {
+          p.y = fl;
+          if (it.vel.y < -1.2) it.vel.y *= -0.25; else it.vel.y = 0;
+          const k = Math.pow(0.02, dt); it.vel.x *= k; it.vel.z *= k;
+        }
+        if (it.kind === 'gem') {
+          it.obj.rotation.y += dt * 0.6;
+          if (it.sold && (p.y <= self.floorY + 0.4 || now0() - it.born > 1800)) self.removeItem(it);
+        }
+      });
+      /* tipping a held backpack upside down pours it out */
+      if (pk && pk.state === 'held' && pk.gems.length) {
+        pk.obj.getWorldQuaternion(this.q1); this.v2.set(0, 1, 0).applyQuaternion(this.q1);
+        if (this.v2.y < -0.5) {
+          this.pourT -= dt;
+          if (this.pourT <= 0) {
+            this.pourT = 0.16;
+            pk.obj.getWorldPosition(this.v3); this.v3.y -= 0.12;
+            const ci = pk.gems.pop(); this.drawLabel(pk);
+            const dx = this.v3.x - this.binW.x, dz = this.v3.z - this.binW.z, over = Math.sqrt(dx * dx + dz * dz) < 1.0 && this.v3.y > this.binTop - 0.1;
+            const g = this.spawnGem(this.v3, ci, new AFRAME.THREE.Vector3((Math.random() - 0.5) * 0.6, -0.5, (Math.random() - 0.5) * 0.6));
+            if (over) { g.sold = true; this.coins(GEM_VALUE); SFX.coin(); this.say('+' + GEM_VALUE + ' COINS'); }
+            else SFX.drop();
+            this.buzz(pk.hand);
+          }
+        } else this.pourT = 0;
+      } else this.pourT = 0;
+    },
+
+    swing: function (dt) {                                  // hitting gems with the pickaxe
+      const ax = this.axe;
+      if (!ax || ax.state !== 'held') { this.axePrevOk = false; return; }
+      ax.obj.localToWorld(this.tip.set(0, 0, -0.55));       // the head of the pickaxe
+      if (!this.axePrevOk) { this.axePrev.copy(this.tip); this.axePrevOk = true; return; }
+      const speed = this.tip.distanceTo(this.axePrev) / Math.max(dt, 0.001);
+      if (speed > 1.4) {
+        for (let i = 0; i < this.nodes.length; i++) {
+          const n = this.nodes[i];
+          if (n.broken || n.cd > 0) continue;
+          if (segDist(this.axePrev, this.tip, n.pos) < 0.34) { this.hitGem(n); this.buzz(ax.hand); break; }
+        }
+      }
+      this.axePrev.copy(this.tip);
+    },
+
+    updateNodes: function (dt, now) {
+      for (let i = 0; i < this.nodes.length; i++) {
+        const n = this.nodes[i];
+        if (n.cd > 0) n.cd -= dt;
+        if (n.broken) { if (now > n.regrowAt) { n.broken = false; n.hits = 0; n.g.visible = true; } continue; }
+        if (n.shake > 0) { n.shake -= dt; const s = 1 + Math.sin(now * 0.07) * 0.07 * (n.shake / 0.3); n.g.scale.set(s, s, s); if (n.shake <= 0) n.g.scale.set(1, 1, 1); }
+      }
+    },
+    updateFx: function (dt) {
+      for (let i = this.fx.length - 1; i >= 0; i--) {
+        const f = this.fx[i]; f.life -= dt; f.v.y -= 9 * dt; f.m.position.addScaledVector(f.v, dt);
+        if (f.life <= 0) { if (f.m.parent) f.m.parent.remove(f.m); this.fx.splice(i, 1); }
+      }
+    },
+
+    /* ================= the touch screen ================= */
+    rows: function () {
+      const pk = this.pack;
+      return [
+        { t: 'BACKPACK', sub: pk ? 'FREE  -  BRING IT BACK HERE' : 'FREE', col: '#1f9d55', fn: this.spawnPack },
+        { t: 'PICKAXE', sub: this.axe ? 'FREE  -  BRING IT BACK HERE' : 'FREE', col: '#1f9d55', fn: this.spawnAxe },
+        { t: 'SELL GEMS', sub: pk ? pk.gems.length + ' IN BACKPACK  =  ' + (pk.gems.length * GEM_VALUE) + ' COINS' : 'EMPTY A BACKPACK = 10 COINS EACH', col: '#c28a1a', fn: this.sellAll }
+      ];
+    },
+    drawPanel: function (now) {
+      const g = this.panelObj.g, W = this.PCW, H = this.PCH, P = window.JungleProfile;
+      this.dirty = false; this.lastDraw = now;
+      g.clearRect(0, 0, W, H);
+      g.fillStyle = 'rgba(20,12,6,0.96)'; this.rr(g, 4, 4, W - 8, H - 8, 24); g.fill();
+      g.strokeStyle = '#ffd23f'; g.lineWidth = 6; this.rr(g, 4, 4, W - 8, H - 8, 24); g.stroke();
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#ffd23f'; g.font = 'bold 40px Arial'; g.fillText('MINING GEAR', W / 2, 36);
+      this.rows().forEach(function (r, i) {
+        const y = 70 + i * 96;
+        g.fillStyle = r.col; this.rr(g, 28, y, W - 56, 82, 14); g.fill();
+        g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.stroke();
+        g.fillStyle = '#ffffff'; g.font = 'bold 38px Arial'; g.fillText(r.t, W / 2, y + 30);
+        g.fillStyle = '#e8f6ec'; g.font = 'bold 22px Arial'; g.fillText(r.sub, W / 2, y + 62);
+      }, this);
+      g.fillStyle = '#ffe14d'; g.font = 'bold 24px Arial';
+      const fresh = this.msg && now - this.msgAt < 5000;
+      g.fillText(fresh ? this.msg : 'COINS: ' + (P ? P.coins : 0) + '   -   ONLY IN THE MINES!', W / 2, H - 28);
+      this.panelObj.tx.needsUpdate = true;
+    },
+    touchPanel: function (now) {
+      this.panel.updateWorldMatrix(true, false);
+      for (let h = 0; h < 2; h++) {
+        const el = this.hands[h], st = this.touch[h]; if (!el) continue;
+        this.v3.set(0, -0.02, -0.08); el.object3D.localToWorld(this.v3);        // fingertip-ish point
+        this.panel.worldToLocal(this.v3);
+        let hit = -1;
+        if (Math.abs(this.v3.z) < 0.07 && Math.abs(this.v3.x) < this.PW / 2 && Math.abs(this.v3.y) < this.PH / 2) {
+          const py = (0.5 - this.v3.y / this.PH) * this.PCH - 70, i = Math.floor(py / 96);
+          if (i >= 0 && i < 3 && py - i * 96 < 82) hit = i;
+        }
+        if (hit !== st.last) {
+          st.last = hit;
+          if (hit >= 0 && now - st.t > 450) {
+            st.t = now; this.buzz(h);
+            const r = this.rows()[hit]; if (r) r.fn.call(this);
+          }
+        }
+      }
+    }
+  });
+  function now0() { return performance.now(); }
+})();
+</script>
+
 </body>
 </html>
