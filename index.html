@@ -4010,6 +4010,7 @@
       let ctx = null, master = null, musicBus = null, musicOn = true, started = false;
       let musicNodes = [];
       let caveBus = null, caveDelayIn = null, inCave = false, lastCaveCheck = 0, rigObj = null;
+      let mineBus = null, mineDelayIn = null, inMine = false;
       function ensureAudio() {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return false;
@@ -4028,6 +4029,25 @@
           dl.delayTime.value = 60 / CAVE_BPM * 0.75; fb.gain.value = 0.42;
           lp.type = 'lowpass'; lp.frequency.value = 2400;
           caveDelayIn.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(caveBus);
+          // Separate bus for the MINES music: a long dotted-quarter echo that darkens with every repeat,
+          // plus a big cold "tunnel" reverb (a generated noise tail) so everything rings down the shafts
+          mineBus = ctx.createGain(); mineBus.gain.value = 0.0001; mineBus.connect(comp);
+          mineDelayIn = ctx.createGain();
+          const md = ctx.createDelay(2.0), mfb = ctx.createGain(), mlp = ctx.createBiquadFilter();
+          md.delayTime.value = 60 / MINE_BPM * 1.5; mfb.gain.value = 0.55;
+          mlp.type = 'lowpass'; mlp.frequency.value = 1700;
+          mineDelayIn.connect(md); md.connect(mlp); mlp.connect(mfb); mfb.connect(md); mlp.connect(mineBus);
+          const irLen = Math.floor(ctx.sampleRate * 2.8), ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
+          for (let ch = 0; ch < 2; ch++) {
+            const d = ir.getChannelData(ch); let lo = 0;
+            for (let i = 0; i < irLen; i++) {
+              lo += ((Math.random() * 2 - 1) - lo) * 0.22;                 // soft, dark noise
+              d[i] = lo * Math.pow(1 - i / irLen, 2.6) * 2.2;
+            }
+          }
+          const conv = ctx.createConvolver(), rvOut = ctx.createGain();
+          conv.buffer = ir; rvOut.gain.value = 0.7;
+          mineDelayIn.connect(conv); conv.connect(rvOut); rvOut.connect(mineBus);
         }
         if (ctx.state === 'suspended') ctx.resume();
         return true;
@@ -4292,14 +4312,20 @@
         if (!started || !ctx) return;
         if (ctx.currentTime - lastCaveCheck > 0.15) {       // are we inside the Crystal Cavern?
           lastCaveCheck = ctx.currentTime;
-          const c = detectCave();
-          if (c !== inCave) switchMode(c);
+          const c = detectCave(), m = detectMine();
+          if (c !== inCave || m !== inMine) switchMode(c, m);
         }
-        const bpm = inCave ? CAVE_BPM : (window.JungleLionMe ? 140 : 128);
+        const bpm = inMine ? MINE_BPM : (inCave ? CAVE_BPM : (window.JungleLionMe ? 140 : 128));
         const stepDur = 60 / bpm / 4;
         if (nextTime < ctx.currentTime - 0.25) nextTime = ctx.currentTime + 0.05;   // catch up after a stall
         while (nextTime < ctx.currentTime + 0.18) {
-          if (inCave) {
+          if (inMine) {
+            const jb = musicBus; musicBus = mineBus;     // route every mine note to the mine bus
+            try { scheduleMineStep(nextTime, mStep, stepDur); } finally { musicBus = jb; }
+            nextTime += stepDur;
+            mStep++;
+            if (mStep >= 16) { mStep = 0; advanceMineBar(); }
+          } else if (inCave) {
             const jb = musicBus; musicBus = caveBus;     // route every cave note to the cave bus
             try { scheduleCaveStep(nextTime, cStep, stepDur); } finally { musicBus = jb; }
             nextTime += stepDur;
@@ -4318,7 +4344,8 @@
         started = true;
         step = 0; barNum = 0; songPos = 0; barInSec = 0; keyLoop = 0; melody = [];
         cStep = 0; cBar = 0; cPos = 0; cBarInSec = 0; cKeyLoop = 0; cMelody = [];
-        inCave = detectCave(); lastCaveCheck = ctx.currentTime;
+        mStep = 0; mBar = 0; mPos = 0; mBarInSec = 0; mKeyLoop = 0; mMelody = [];
+        inCave = detectCave(); inMine = detectMine(); lastCaveCheck = ctx.currentTime;
         nextTime = ctx.currentTime + 0.08;
         applyBusLevels(false);
         seqTimer = window.setInterval(sequencer, 25);
@@ -4334,6 +4361,9 @@
           caveBus.gain.cancelScheduledValues(ctx.currentTime);
           caveBus.gain.setValueAtTime(Math.max(0.0001, caveBus.gain.value), ctx.currentTime);
           caveBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
+          mineBus.gain.cancelScheduledValues(ctx.currentTime);
+          mineBus.gain.setValueAtTime(Math.max(0.0001, mineBus.gain.value), ctx.currentTime);
+          mineBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.15);
         }
       }
 
@@ -4462,6 +4492,193 @@
           if (cPos >= CAVE_SONG.length) { cPos = 0; cKeyLoop++; }
         }
       }
+      /* ---------- MINE MUSIC: deep, cold and creepy ----------
+         96 BPM, calmer than the jungle but still driving: a slow heartbeat kick, pickaxe "tink" and
+         timber knock percussion, a sub bass that creeps up a semitone, detuned ghostly drones,
+         sparse glassy bells in a Phrygian scale with a tritone chord, cold wind, creaking timber,
+         far-off anvil clanks and drips. Everything feeds a long dark echo + tunnel reverb. */
+      const MINE_BPM = 112;
+      const MINE_SECTIONS = {
+        mintro:  { kick: 0, tink: 1, knock: 0, bass: 0, drone: 1, arp: 0, hook: 0, shaker: 0, anvil: 0, wind: 1, drip: 1, wail: 0 },
+        tread:   { kick: 1, tink: 2, knock: 1, bass: 1, drone: 1, arp: 0, hook: 0, shaker: 1, anvil: 0, wind: 1, drip: 1, wail: 0 },
+        deep:    { kick: 2, tink: 2, knock: 2, bass: 2, drone: 1, arp: 1, hook: 0, shaker: 1, anvil: 1, wind: 0, drip: 0, wail: 1 },
+        glint:   { kick: 2, tink: 2, knock: 2, bass: 2, drone: 1, arp: 2, hook: 1, shaker: 2, anvil: 1, wind: 0, drip: 0, wail: 1 },
+        hollow:  { kick: 1, tink: 1, knock: 0, bass: 0, drone: 1, arp: 1, hook: 0, shaker: 0, anvil: 0, wind: 1, drip: 1, wail: 1 }
+      };
+      const MINE_SONG = ['mintro', 'tread', 'deep', 'glint', 'hollow', 'tread', 'deep', 'glint'];
+      const MINE_PROG = [{ r: 0, m: 1 }, { r: 1, m: 0 }, { r: 0, m: 1 }, { r: 7, m: 0 }];   // Em, F (flat 2nd), Em, B major (haunted-house tension)
+      const MINE_KEYS = [0, -2, -5, 3];
+      const MINE_PHRYG = [0, 2, 3, 5, 7, 8, 11, 12, 14, 15];                               // harmonic minor: the classic spooky-fun sound
+      const MINE_BASS = [[0, 0, 2], [3, 0, 1], [4, 7, 2], [8, 0, 2], [10, 3, 1], [11, 5, 1], [12, 6, 2], [14, 7, 1]];   // bouncy walking bass with a creepy tritone step
+      const MINE_TINK = [2600, 3100, 2300, 3500];
+      let mStep = 0, mBar = 0, mPos = 0, mBarInSec = 0, mKeyLoop = 0, mMelody = [];
+
+      function mvoice(t, freq, dur, type, vol, cutoff, attack, wet) {
+        const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+        o.type = type; o.frequency.setValueAtTime(freq, t);
+        f.type = 'lowpass'; f.frequency.setValueAtTime(cutoff, t);
+        f.frequency.exponentialRampToValueAtTime(Math.max(250, cutoff * 0.35), t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + (attack || 0.006));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(f); f.connect(g); g.connect(musicBus);
+        if (wet && mineDelayIn) { const w = ctx.createGain(); w.gain.value = wet; g.connect(w); w.connect(mineDelayIn); }
+        o.start(t); o.stop(t + dur + 0.03);
+      }
+      function mbell(t, midi, dur, vol, wet) {              // cold glass bell: pure tone + inharmonic ring
+        const fr = mtof(midi);
+        mvoice(t, fr, dur, 'sine', vol, 5000, 0.004, wet);
+        mvoice(t, fr * 2.76, dur * 0.45, 'sine', vol * 0.22, 6000, 0.003, wet);
+        mvoice(t, fr * 5.4, dur * 0.2, 'sine', vol * 0.08, 7000, 0.002, wet);
+      }
+      function mtink(t, f, vol) {                           // pickaxe hitting stone / iron: tiny, bright, then echoes away
+        mvoice(t, f, 0.3, 'sine', vol, 7000, 0.001, 0.8);
+        mvoice(t, f * 1.53, 0.16, 'sine', vol * 0.45, 7000, 0.001, 0.6);
+        noiseHit(t, 0.012, 'highpass', 5000, vol * 0.45);
+      }
+      function mknock(t, vol) {                             // hollow knock on timber
+        const o = ctx.createOscillator(), g = ctx.createGain(), w = ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(190, t); o.frequency.exponentialRampToValueAtTime(95, t + 0.1);
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+        w.gain.value = 0.7; o.connect(g); g.connect(musicBus); g.connect(w); w.connect(mineDelayIn);
+        o.start(t); o.stop(t + 0.22);
+        noiseHit(t, 0.02, 'bandpass', 900, vol * 0.4, 1.5);
+      }
+      function mkick(t, vol) {                              // slow, deep heartbeat thump
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(100, t); o.frequency.exponentialRampToValueAtTime(38, t + 0.16);
+        g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+        o.connect(g); g.connect(musicBus); o.start(t); o.stop(t + 0.4);
+      }
+      function mbass(t, midi, dur) {
+        const fr = mtof(midi), o = ctx.createOscillator(), sub = ctx.createOscillator();
+        const f = ctx.createBiquadFilter(), g = ctx.createGain();
+        o.type = 'triangle'; o.frequency.value = fr; sub.type = 'sine'; sub.frequency.value = fr;
+        f.type = 'lowpass'; f.Q.value = 3; f.frequency.setValueAtTime(520, t); f.frequency.exponentialRampToValueAtTime(150, t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.55, t + 0.02);
+        g.gain.setValueAtTime(0.5, t + dur * 0.6); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(f); f.connect(g); sub.connect(g); g.connect(musicBus);
+        o.start(t); sub.start(t); o.stop(t + dur + 0.03); sub.stop(t + dur + 0.03);
+      }
+      function mwind(t, dur, vol) {                         // cold wind moving through the shafts
+        const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), w = ctx.createGain();
+        s.buffer = getNoise(); s.loop = true; f.type = 'bandpass'; f.Q.value = 6;
+        f.frequency.setValueAtTime(350, t); f.frequency.linearRampToValueAtTime(900, t + dur * 0.5); f.frequency.linearRampToValueAtTime(420, t + dur);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + dur * 0.45); g.gain.linearRampToValueAtTime(0.0001, t + dur);
+        w.gain.value = 0.5; s.connect(f); f.connect(g); g.connect(musicBus); g.connect(w); w.connect(mineDelayIn);
+        s.start(t, Math.random() * 0.4); s.stop(t + dur + 0.05);
+      }
+      function mcreak(t) {                                  // old timber groaning
+        const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain(), w = ctx.createGain();
+        o.type = 'sawtooth'; o.frequency.setValueAtTime(95 + Math.random() * 30, t);
+        o.frequency.linearRampToValueAtTime(70 + Math.random() * 25, t + 0.6);
+        f.type = 'bandpass'; f.Q.value = 9; f.frequency.setValueAtTime(420, t); f.frequency.linearRampToValueAtTime(260, t + 0.6);
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.06, t + 0.25); g.gain.linearRampToValueAtTime(0.0001, t + 0.65);
+        w.gain.value = 0.6; o.connect(f); f.connect(g); g.connect(musicBus); g.connect(w); w.connect(mineDelayIn);
+        o.start(t); o.stop(t + 0.7);
+      }
+      function mwail(t, midi, dur) {                        // a faint ghostly voice that slides up out of the dark
+        const fr = mtof(midi), o = ctx.createOscillator(), o2 = ctx.createOscillator(), lfo = ctx.createOscillator();
+        const lg = ctx.createGain(), f = ctx.createBiquadFilter(), g = ctx.createGain(), w = ctx.createGain();
+        o.type = 'sine'; o2.type = 'sine';
+        o.frequency.setValueAtTime(fr * 0.94, t); o.frequency.exponentialRampToValueAtTime(fr, t + dur * 0.5);
+        o2.frequency.setValueAtTime(fr * 0.94 * 1.007, t); o2.frequency.exponentialRampToValueAtTime(fr * 1.007, t + dur * 0.5);
+        lfo.frequency.value = 5; lg.gain.value = fr * 0.012; lfo.connect(lg); lg.connect(o.detune); lg.connect(o2.detune);
+        f.type = 'lowpass'; f.frequency.value = 2200;
+        g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.035, t + dur * 0.4); g.gain.linearRampToValueAtTime(0.0001, t + dur);
+        w.gain.value = 0.9;
+        o.connect(f); o2.connect(f); f.connect(g); g.connect(musicBus); g.connect(w); w.connect(mineDelayIn);
+        o.start(t); o2.start(t); lfo.start(t); o.stop(t + dur + 0.05); o2.stop(t + dur + 0.05); lfo.stop(t + dur + 0.05);
+      }
+      function mclank(t, midi) {                            // far-off anvil: low metal ring
+        const fr = mtof(midi);
+        mvoice(t, fr, 1.4, 'sine', 0.09, 5000, 0.002, 0.9);
+        mvoice(t, fr * 2.4, 0.8, 'sine', 0.05, 6000, 0.002, 0.9);
+        mvoice(t, fr * 3.9, 0.4, 'sine', 0.03, 6000, 0.002, 0.9);
+        noiseHit(t, 0.03, 'bandpass', 2800, 0.1, 2);
+      }
+      function makeMineMelody(density) {
+        const rhythm = [0, 3, 6, 8, 11, 14], out = [];
+        rhythm.forEach(function (st) {
+          if (Math.random() < density) out.push([st, MINE_PHRYG[Math.floor(Math.random() * MINE_PHRYG.length)]]);
+        });
+        return out;
+      }
+      function scheduleMineStep(t, st, stepDur) {
+        const sec = MINE_SECTIONS[MINE_SONG[mPos]], chord = MINE_PROG[mBar % 4];
+        const base = 40 + MINE_KEYS[mKeyLoop % MINE_KEYS.length];
+        const root = base + chord.r, third = chord.m ? 3 : 4;
+        const lastBar = mBarInSec === BARS_PER_SECTION - 1;
+
+        if (st === 0 && mBarInSec === 0 && sec.hook) mMelody = makeMineMelody(sec.hook ? 0.8 : 0);
+        // Heartbeat kick: thump-thump... thump-thump
+        if (sec.kick === 2) { if (st === 0 || st === 8) mkick(t, 0.95); else if (st === 4 || st === 12) mkick(t, 0.5); else if (st === 10) mkick(t, 0.6); }
+        else if (sec.kick === 1 && (st === 0 || st === 8)) mkick(t, 0.85);
+        // Pickaxe tinks and timber knocks
+        if (sec.tink) {
+          const a = sec.tink === 2 ? [2, 5, 9, 13] : [5, 13];
+          const b = sec.tink === 2 ? [7, 11, 15] : [];
+          if (a.indexOf(st) >= 0) mtink(t, MINE_TINK[(st + mBar) % 4], 0.07);
+          if (b.indexOf(st) >= 0) mtink(t, MINE_TINK[(st + mBar + 2) % 4] * 0.8, 0.035);
+        }
+        if (sec.knock && (st === 6 || (sec.knock === 2 && st === 14))) mknock(t, 0.2);
+        if (sec.shaker === 1 && st % 4 === 2) noiseHit(t, 0.05, 'highpass', 7000, 0.035);
+        if (sec.shaker === 2) noiseHit(t, 0.04, 'highpass', 7000, st % 4 === 2 ? 0.06 : (st % 2 ? 0.02 : 0.035));
+        // Finger snaps / claps on 2 and 4 (the Addams-family bounce)
+        if (sec.kick && (st === 4 || st === 12)) {
+          if (sec.kick === 2) clap(t, 0.3);
+          else noiseHit(t, 0.04, 'bandpass', 2400, 0.09, 3);
+        }
+        // Bouncy walking bass (full line in the busy sections, root + fifth in the calm ones)
+        if (sec.bass) MINE_BASS.forEach(function (p) {
+          if (p[0] === st && (sec.bass === 2 || p[0] === 0 || p[0] === 4 || p[0] === 8)) mbass(t, root - 12 + p[1], stepDur * p[2] * 0.8);
+        });
+        // Spooky organ / harpsichord stabs on the offbeats
+        if (sec.bass === 2 && (st === 2 || st === 6 || st === 10 || st === 14)) {
+          [0, third, 7].forEach(function (iv) { mvoice(t, mtof(root + 36 + iv), stepDur * 1.2, 'sawtooth', 0.03, 2400, 0.003, 0.3); });
+        }
+        // Cold detuned drone, with a flat 9th that rubs against the root
+        if (sec.drone && st === 0) {
+          [0, 7, 12].forEach(function (iv) {
+            mvoice(t, mtof(root + iv), stepDur * 16, 'sine', 0.05, 900, 0.5, 0.3);
+            mvoice(t, mtof(root + iv) * 1.006, stepDur * 16, 'triangle', 0.035, 700, 0.5, 0.3);
+          });
+          if (mBar % 2 === 1 || MINE_SONG[mPos] === 'hollow') mvoice(t, mtof(root + 13), stepDur * 16, 'sine', 0.03, 1200, 0.8, 0.5);
+        }
+        // Sparse bell arp (open fifth + minor third + flat 2nd now and then)
+        if (sec.arp) {
+          const tones = [0, third, 7, 12, 13], seq = sec.arp === 2 ? [0, 3, 6, 8, 11, 14] : [0, 6, 11];
+          const i = seq.indexOf(st);
+          if (i >= 0) mbell(t, root + 36 + tones[(i + mBar) % tones.length], stepDur * 5, 0.06, 0.8);
+        }
+        // Slow haunting hook
+        if (sec.hook) mMelody.forEach(function (n) {
+          if (n[0] === st) {                                        // playful xylophone-style tune + a spooky octave sparkle
+            mbell(t, base + 48 + n[1], stepDur * 3.5, 0.085, 0.8);
+            mvoice(t, mtof(base + 60 + n[1]), stepDur * 2, 'triangle', 0.035, 4000, 0.003, 0.6);
+          }
+        });
+        // Ghost voice on bar 2 and 4 of a section, wind swells, creaks, anvil, drips
+        if (sec.wail && st === 4 && mBarInSec % 2 === 1) mwail(t, base + 48 + MINE_PHRYG[(mBar * 3) % 8], stepDur * 14);
+        if (sec.wind && st === 0 && mBarInSec % 2 === 0) mwind(t, stepDur * 30, 0.07);
+        if ((sec.wind || sec.drone) && st === 10 && Math.random() < 0.18) mcreak(t);
+        if (sec.anvil && st === 12 && mBarInSec % 2 === 0) mclank(t, root + 24);
+        if (sec.drip && st % 2 === 1 && Math.random() < 0.14) mbell(t, base + 60 + MINE_PHRYG[Math.floor(Math.random() * MINE_PHRYG.length)], stepDur * 4, 0.045, 1.0);
+        // Rising dread into the next section
+        if (lastBar && st === 0 && (MINE_SONG[mPos] === 'hollow' || MINE_SONG[mPos] === 'deep')) mwind(t, stepDur * 16, 0.12);
+      }
+      function advanceMineBar() {
+        mBar++; mBarInSec++;
+        if (mBarInSec >= BARS_PER_SECTION) {
+          mBarInSec = 0; mPos++;
+          if (mPos >= MINE_SONG.length) { mPos = 0; mKeyLoop++; }
+        }
+      }
+      function detectMine() {
+        if (!window.JungleMines) return false;
+        if (!rigObj) { const el = document.getElementById('rig'); rigObj = el && el.object3D; }
+        if (!rigObj) return false;
+        return window.JungleMines.at(rigObj.position.x, rigObj.position.z);
+      }
       function detectCave() {
         if (!window.JungleCave) return false;
         if (!rigObj) { const el = document.getElementById('rig'); rigObj = el && el.object3D; }
@@ -4471,15 +4688,16 @@
       // Crossfade between the jungle bus and the cave bus
       function applyBusLevels(smooth) {
         const now = ctx.currentTime;
-        [[musicBus, inCave ? 0.0001 : 0.55], [caveBus, inCave ? 0.6 : 0.0001]].forEach(function (p) {
+        [[musicBus, (inCave || inMine) ? 0.0001 : 0.55], [caveBus, inCave ? 0.6 : 0.0001], [mineBus, inMine ? 0.65 : 0.0001]].forEach(function (p) {
           const gn = p[0].gain;
           gn.cancelScheduledValues(now); gn.setValueAtTime(Math.max(0.0001, gn.value), now);
           if (smooth) gn.setTargetAtTime(p[1], now, 0.18); else gn.setValueAtTime(p[1], now);
         });
       }
-      function switchMode(c) {
-        inCave = c; step = 0; cStep = 0;
+      function switchMode(c, m) {
+        inCave = c; inMine = !!m; step = 0; cStep = 0; mStep = 0;
         if (c) { cPos = 0; cBar = 0; cBarInSec = 0; cMelody = []; }
+        if (m) { mPos = 0; mBar = 0; mBarInSec = 0; mMelody = []; }
         nextTime = ctx.currentTime + 0.08;      // new music starts on beat one right away
         applyBusLevels(true);
       }
