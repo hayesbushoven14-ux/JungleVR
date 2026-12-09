@@ -3390,7 +3390,10 @@
         this.kQP = new T.Quaternion(); this.kQE = new T.Quaternion();
 
         const S = (c, rough) => new T.MeshStandardMaterial({ color: c, roughness: rough, metalness: 0 });
-        this.fur = S(this.data.color, .62);
+        this.fur = S(this.data.color, .8);
+        if (!window.__furTex) { const fc = document.createElement('canvas'); fc.width = fc.height = 128; const fg = fc.getContext('2d'); fg.fillStyle = '#d8d8d8'; fg.fillRect(0, 0, 128, 128); for (let i = 0; i < 1800; i++) { const v = 130 + Math.random() * 125 | 0, x = Math.random() * 128, y = Math.random() * 128; fg.strokeStyle = 'rgba(' + v + ',' + v + ',' + v + ',0.6)'; fg.beginPath(); fg.moveTo(x, y); fg.lineTo(x + (Math.random() - .5) * 3, y + 4 + Math.random() * 7); fg.stroke(); } const ft = new T.CanvasTexture(fc); ft.wrapS = ft.wrapT = T.RepeatWrapping; ft.repeat.set(3, 3); window.__furTex = ft; }
+        this.fur.map = window.__furTex; this.fur.bumpMap = window.__furTex; this.fur.bumpScale = 1.4;
+        this.skinMat = S('#8b6a58', .5); this.irisMat = S('#6b3d12', .3);
         this.chestMat = S('#e8e8e8', .7);
         this.earIn = S('#e8e8e8', .7);
         this.muzzleMat = S('#f6e6c4', .7);
@@ -3414,6 +3417,7 @@
         // Capsule body: straight tube + rounded bottom
         add(new T.CylinderGeometry(.19, .19, .6, 28), this.fur, [0, .48, 0], null, torso);
         add(new T.SphereGeometry(.19, 28, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), this.fur, [0, .18, 0], null, torso);
+        [-1, 1].forEach(sd => sphere(.1, this.fur, [sd * .085, .62, -.13], [1, .75, .55], torso, 16, 12));               // chest muscle
         // Pale belly panel on the front
         const belly = new T.Mesh(new T.CylinderGeometry(.196, .196, .44, 28, 1, true, Math.PI - .9, 1.8), this.chestMat);
         belly.position.set(0, .44, 0); torso.add(belly);
@@ -3437,9 +3441,14 @@
           const g = new T.Group(); g.position.set(side * .115, .06, -.235); head.add(g);
           sphere(.09, this.eyeWhite, [0, 0, 0], null, g, 24, 16);
           const pupil = sphere(.034, this.pupilMat, [side * .012, 0, -.083], [1, 1, .35], g, 14, 10);
+          const iris = new T.Mesh(new T.SphereGeometry(.058, 16, 12), this.irisMat); iris.scale.set(1, 1, .25); iris.position.set(0, 0, .01); pupil.add(iris);                 // coloured iris around the pupil
+          const glint = new T.Mesh(new T.SphereGeometry(.01, 8, 6), new T.MeshBasicMaterial({ color: '#ffffff' })); glint.position.set(.02, .02, -.03); pupil.add(glint);   // wet highlight
+          sphere(.075, this.darkMat, [side * .005, .085, -.02], [1.5, .35, .8], g, 12, 8);                                                                               // heavy brow
           this.eyeG.push({ g: g, pupil: pupil, side: side });
         });
 
+        sphere(.032, S('#6e4638', .45), [0, -.035, -.29], [1.5, .9, .8], head, 14, 10);                                       // nose
+        [-1, 1].forEach(sd => sphere(.007, this.mouthMat, [sd * .014, -.042, -.318], null, head, 6, 4));                        // nostrils
         // Mouth: a thin line that opens into a wide dark mouth. It rides on a pivot at the centre of the
         // head so it always follows the curve of the face.
         const mp = this.mouthP = new T.Group(); head.add(mp);
@@ -3501,7 +3510,10 @@
           const elbow = new T.Group(); elbow.position.set(0, -.56, 0); pivot.add(elbow);
           sphere(.05, this.fur, [0, 0, 0], null, elbow, 14, 10);
           add(new T.CylinderGeometry(.045, .045, .5, 14), this.fur, [0, -.25, 0], null, elbow);
-          sphere(.075, this.fur, [0, -.52, 0], null, elbow, 16, 12);                                   // ball hand, bottom lands at floor level
+          { const hs = this.skinMat; sphere(.068, hs, [0, -.515, 0], [.95, 1, 1.05], elbow, 16, 12);                       // palm
+            for (let f = 0; f < 4; f++) { const fx = (f - 1.5) * .03, a1 = add(new T.CylinderGeometry(.0105, .0095, .05, 8), hs, [fx, -.535, -.05], null, elbow); a1.rotation.x = Math.PI / 2 - .35; const a2 = add(new T.CylinderGeometry(.0092, .008, .04, 8), hs, [fx, -.565, -.08], null, elbow); a2.rotation.x = Math.PI / 2 + .9; sphere(.011, hs, [fx, -.545, -.072], null, elbow, 8, 6); }
+            const th = add(new T.CylinderGeometry(.012, .01, .05, 8), hs, [side * .05, -.53, -.04], null, elbow); th.rotation.set(Math.PI / 2 - .3, 0, side * .5); }
+          sphere(.058, this.fur, [0, -.17, 0], [1, 1.6, 1], pivot, 14, 10); sphere(.052, this.fur, [0, -.12, 0], [1, 1.7, 1], elbow, 14, 10);   // upper arm + forearm muscle
           this.arms.push({ pivot: pivot, elbow: elbow, side: side });
         });
 
@@ -4122,6 +4134,15 @@
         connections.slice().forEach(c => { if (c.open) { try { c.send(msg); } catch (e) {} } });
       }
 
+      /* ---- hunger games: damage to other real players ---- */
+      function hgIn(conn, data) {
+        const t = safeId(data.target), d = Number(data.dmg); if (!t || !(d > 0) || d > 150) return;
+        const now = performance.now(); if (conn._hg && now - conn._hg < 80) return; conn._hg = now;
+        if (peer && t === peer.id) { window.dispatchEvent(new CustomEvent('hg-hurt', { detail: { dmg: d } })); return; }
+        if (state.hosting) { const out = { type: 'hg-hit', target: t, dmg: d }; connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } }); }
+      }
+      function hgSend(t, d) { const msg = { type: 'hg-hit', target: t, dmg: d }; connections.slice().forEach(c => { if (c.open) { try { c.send(msg); } catch (e) {} } }); }
+
       /* ---- voice chat ---- */
       function updateMicButton() {
         const b = document.getElementById('micToggle');
@@ -4212,6 +4233,7 @@
           if (data.type === 'pb-hit') { if (state.hosting) pbHostHit(conn.peer, data.target, data.idx); return; }
           if (data.type === 'pb-shot') { pbHandleShot(conn, data); return; }
           if (data.type === 'snow') { snowIn(conn, data); return; }
+          if (data.type === 'hg-hit') { hgIn(conn, data); return; }
           if (data.type === 'full') { if (!state.hosting) { conn._dead = true; nextLobby(); } return; }
           if (data.type === 'tag-state') {
             if (state.hosting || state.mode !== 'TAG') return;
@@ -4357,7 +4379,7 @@
         join: (c) => { autoLobby = null; join(c, false); },
         enter: (c) => { autoLobby = null; join(c, true); },
         enterMode: (m) => enterLobby(m === 'TAG' ? 'TAG' : (m === 'PAINT' ? 'PAINT' : 'CASUAL'), 1),
-        leave, cleanup, state, toggleMic, micOn: () => micEnabled, listPlayers, adminSetLion, paint, snowSend, remoteList: () => Array.from(remotes.values())
+        leave, cleanup, state, toggleMic, micOn: () => micEnabled, listPlayers, adminSetLion, paint, snowSend, hgSend, remoteList: () => Array.from(remotes.values()), remoteIds: () => Array.from(remotes.entries())
       };
     })();
 
@@ -7931,7 +7953,7 @@ AFRAME.registerComponent('gt-elevator', {
       const self = this;
       [0, 1].forEach(function (i) { self.onGrip[i] = function () { self.gripDown(i); }; self.onRel[i] = function () { self.release(i); }; });
       this.onKey = function (e) { if (e.code === 'KeyF' && !e.repeat && self.built && J.state !== 'idle') { if (self.held[2]) self.release(2); else self.grabNear(2); } };
-      window.addEventListener('keydown', this.onKey);
+      window.addEventListener('keydown', this.onKey); this.php = 100; this.onHurt = function (e) { self.hurt(e.detail.dmg); }; window.addEventListener('hg-hurt', this.onHurt);
       const sc = this.el.sceneEl, go = () => { try { this.build(); } catch (e) { console.error('hunger-world build failed', e); } };
       if (sc.hasLoaded) go(); else sc.addEventListener('loaded', go);
     },
@@ -8008,14 +8030,22 @@ AFRAME.registerComponent('gt-elevator', {
       for (let i = 0; i < 8; i++) { const a = -2.2 + i * 0.8 + Math.PI, r = 9 + (i % 2) * 2.5, x = Math.sin(a) * r, z = -Math.cos(a) * r - 3; crates.push({ x: x, z: z }); const c = new T.Mesh(new T.BoxGeometry(1.3, 0.9, 1.3), lam(0x6b4a2f, 0x1c1208)); c.position.set(x, 0.45, z); c.rotation.y = rng() * 3; grp.add(c); if (obs) obs.push({ x: HG.x + x, z: HG.z + z, r: 0.8, bodyOnly: true }); }
 
       /* ---- weapons ---- */
-      const steel = lam(0xc4ccd4, 0x1b1e22), wood = lam(0x7a5230, 0x1c1208), dkw = lam(0x4a3220, 0x120b05), M = (w, h, d, mat, x, y, z, g) => { const m = new T.Mesh(new T.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); g.add(m); return m; };
-      const cyl = (r0, r1, len, mat, z, g) => { const m = new T.Mesh(new T.CylinderGeometry(r0, r1, len, 6), mat); m.rotation.x = Math.PI / 2; m.position.z = z; g.add(m); };
+      const mstd = (c, m, r, e) => new T.MeshStandardMaterial({ color: c, metalness: m, roughness: r, emissive: e || 0 });
+      const steel = mstd(0xdde2e8, 0.75, 0.25, 0x14171b), steelD = mstd(0x8d949c, 0.8, 0.45, 0x0b0d0f), brass = mstd(0xb48b3a, 0.7, 0.38, 0x1c1505), leather = lam(0x2b1a10, 0x070403), wood = lam(0x7a5230, 0x1c1208), dkw = lam(0x4a3220, 0x120b05), M = (w, h, d, mat, x, y, z, g) => { const m = new T.Mesh(new T.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); g.add(m); return m; };
+      const cyl = (r0, r1, len, mat, z, g) => { const m = new T.Mesh(new T.CylinderGeometry(r0, r1, len, 10), mat); m.rotation.x = Math.PI / 2; m.position.z = z; g.add(m); return m; };
+      const pt = (len, r, mat, z, g, flat) => { const geo = new T.ConeGeometry(r, len, 4); geo.rotateY(Math.PI / 4); const c = new T.Mesh(geo, mat); c.rotation.x = -Math.PI / 2; c.scale.set(1, 1, flat || 0.22); c.position.z = z; g.add(c); return c; };
+      const ball = (r, mat, x, y, z, g) => { const m = new T.Mesh(new T.SphereGeometry(r, 12, 8), mat); m.position.set(x, y, z); g.add(m); return m; };
+      const wraps = (g, z0, n, step, r) => { for (let i = 0; i < n; i++) cyl(r, r, 0.008, brass, z0 + i * step, g); };
       const makers = {
-        sword: function () { const g = new T.Group(); M(0.05, 0.012, 0.7, steel, 0, 0, -0.47, g); M(0.22, 0.03, 0.04, dkw, 0, 0, -0.11, g); cyl(0.016, 0.016, 0.18, wood, 0, g); return g; },
-        knife: function () { const g = new T.Group(); M(0.035, 0.01, 0.24, steel, 0, 0, -0.23, g); M(0.09, 0.02, 0.03, dkw, 0, 0, -0.1, g); cyl(0.015, 0.015, 0.12, wood, 0, g); return g; },
-        spear: function () { const g = new T.Group(); cyl(0.016, 0.016, 1.8, wood, -0.7, g); const c = new T.Mesh(new T.ConeGeometry(0.035, 0.2, 6), steel); c.rotation.x = -Math.PI / 2; c.position.z = -1.7; g.add(c); return g; },
-        axe: function () { const g = new T.Group(); cyl(0.02, 0.022, 0.7, wood, -0.25, g); M(0.04, 0.2, 0.14, steel, 0, 0.04, -0.58, g); return g; },
-        bow: function () { const g = new T.Group(), b = new T.Group(); const arc = new T.Mesh(new T.TorusGeometry(0.42, 0.014, 5, 14, Math.PI), wood); arc.rotation.z = -Math.PI / 2; b.add(arc); M(0.006, 0.84, 0.006, steel, 0, 0, 0, b); b.rotation.y = Math.PI / 2; g.add(b); return g; }
+        sword: function () { const g = new T.Group(); M(0.052, 0.011, 0.62, steel, 0, 0, -0.42, g); pt(0.14, 0.037, steel, -0.81, g); M(0.012, 0.004, 0.5, steelD, 0, 0.007, -0.4, g); M(0.012, 0.004, 0.5, steelD, 0, -0.007, -0.4, g);
+          M(0.25, 0.028, 0.034, brass, 0, 0, -0.105, g); ball(0.02, brass, 0.125, 0, -0.105, g); ball(0.02, brass, -0.125, 0, -0.105, g);
+          cyl(0.017, 0.019, 0.17, leather, 0.0, g); wraps(g, -0.05, 6, 0.022, 0.0205); ball(0.033, brass, 0, 0, 0.1, g); return g; },
+        knife: function () { const g = new T.Group(); M(0.032, 0.008, 0.17, steel, 0, 0, -0.18, g); pt(0.08, 0.023, steel, -0.305, g); M(0.012, 0.01, 0.15, steelD, 0, 0.005, -0.19, g);
+          M(0.075, 0.018, 0.022, brass, 0, 0, -0.088, g); cyl(0.015, 0.017, 0.11, leather, 0.0, g); ball(0.02, brass, 0, 0, 0.06, g); return g; },
+        spear: function () { const g = new T.Group(); cyl(0.016, 0.018, 1.8, wood, -0.7, g); wraps(g, -0.1, 8, 0.03, 0.0185); cyl(0.024, 0.02, 0.1, steelD, -1.6, g); pt(0.34, 0.05, steel, -1.82, g, 0.16); return g; },
+        axe: function () { const g = new T.Group(); cyl(0.02, 0.026, 0.74, wood, -0.26, g); wraps(g, 0.0, 6, 0.03, 0.0275); M(0.05, 0.12, 0.09, steelD, 0, 0.03, -0.6, g);
+          const b = M(0.02, 0.24, 0.12, steel, 0, 0.0, -0.69, g); b.rotation.x = 0.12; M(0.02, 0.1, 0.1, steel, 0, -0.1, -0.66, g); M(0.035, 0.03, 0.12, steelD, 0, 0.0, -0.54, g); return g; },
+        bow: function () { const g = new T.Group(), b = new T.Group(); const arc = new T.Mesh(new T.TorusGeometry(0.42, 0.016, 8, 24, Math.PI), wood); arc.rotation.z = -Math.PI / 2; b.add(arc); M(0.004, 0.84, 0.004, mstd(0xe6dcc0, 0, 0.9), 0.0, 0, 0.0, b); M(0.03, 0.14, 0.03, leather, 0.02, 0, 0, b); ball(0.012, brass, 0, 0.42, 0, b); ball(0.012, brass, 0, -0.42, 0, b); b.rotation.y = Math.PI / 2; g.add(b); return g; }
       };
       const kinds = ['sword', 'spear', 'axe', 'knife', 'bow', 'sword', 'spear', 'axe', 'knife'];
       for (let i = 0; i < 58; i++) {
@@ -8036,7 +8066,7 @@ AFRAME.registerComponent('gt-elevator', {
       sg.fillStyle = '#0f2a20'; sg.fillRect(0, 0, 512, 140); sg.strokeStyle = '#7cff9b'; sg.lineWidth = 8; sg.strokeRect(6, 6, 500, 128); sg.fillStyle = '#7cff9b'; sg.font = 'bold 52px Arial'; sg.textAlign = 'center'; sg.textBaseline = 'middle'; sg.fillText('EXIT TO TREEHOUSE', 256, 74);
       const sign = new T.Mesh(new T.PlaneGeometry(2.4, 0.66), new T.MeshBasicMaterial({ map: new T.CanvasTexture(sc0), side: T.DoubleSide, toneMapped: false })); sign.position.set(EXIT.x, ey + 3, EXIT.z); grp.add(sign); this.sign = sign;
 
-      J.getHeld = function (h) { return self.held[h]; }; J.trunks = self.trunks;
+      J.getHeld = function (h) { return self.held[h]; }; J.peds = peds; J.php = function () { return self.php; }; J.hurt = function (d) { self.hurt(d); }; J.trunks = self.trunks;
       this.built = true; J.ready = true; J.enter = function () { return self.enter(); };
     },
 
@@ -8109,8 +8139,13 @@ AFRAME.registerComponent('gt-elevator', {
     spawn: function () {                                                                  // random pedestal + a fresh 10 second countdown
       const p = peds[Math.floor(Math.random() * peds.length)]; this.ped = p;
       this.moveRig(p.x, HG.PH, p.z, Math.atan2(p.x - HG.x, p.z - HG.z));                 // facing the Cornucopia
-      J.state = 'countdown'; this.cd = CD; this.lastN = -1; this.dead = 0; this.exitT = 0;
+      J.state = 'countdown'; this.php = 100; this.cd = CD; this.lastN = -1; this.dead = 0; this.exitT = 0;
       this.ringMat.color.set(0xff2a2a); this.mineGroup.visible = true;
+    },
+    hurt: function (d) {
+      if (J.state !== 'live') return; this.php -= d; this.flash = Math.max(this.flash || 0, 0.55); if (this.flashMesh) this.flashMesh.material.color.set(0x8a0000);
+      tone(90, 0.12, 'sawtooth', 0.2, -40); noise(0.12, 0.5, 900);
+      if (this.php <= 0) { this.php = 0; J.state = 'dead'; this.dead = 3; for (let h = 2; h >= 0; h--) if (this.held[h]) this.release(h); this.flash = 1; this.hud('YOU DIED', 'BACK TO THE TREEHOUSE...', '#ff3b3b'); }
     },
     leave: function () {
       J.state = 'idle'; this.hud('', '');
@@ -8118,7 +8153,7 @@ AFRAME.registerComponent('gt-elevator', {
     },
     explode: function () {
       const T = AFRAME.THREE, p = this.rigEl.object3D.position; J.state = 'dead'; this.dead = 2.4;
-      boom(); this.flash = 1;
+      boom(); this.flash = 1; if (this.flashMesh) this.flashMesh.material.color.set(0xffb347);
       const f = new T.Mesh(new T.SphereGeometry(1, 14, 10), new T.MeshBasicMaterial({ color: 0xffa530, transparent: true, opacity: 0.9 })); f.position.set(p.x, p.y + 0.8, p.z); this.root.add(f); this.fx.push({ m: f, grow: 7, life: 0.7, max: 0.7 });
       for (let i = 0; i < 36; i++) { const m = new T.Mesh(new T.OctahedronGeometry(0.09, 0), new T.MeshBasicMaterial({ color: i % 2 ? 0xffd23f : 0xff5a1f })); m.position.set(p.x, p.y + 0.5, p.z); this.root.add(m); this.fx.push({ m: m, v: new T.Vector3((Math.random() - 0.5) * 9, Math.random() * 8 + 2, (Math.random() - 0.5) * 9), life: 1.2 + Math.random() * 0.6 }); }
       this.hud('BOOM!', 'YOU STEPPED OFF TOO EARLY', '#ff6b3d');
@@ -8167,7 +8202,7 @@ AFRAME.registerComponent('gt-elevator', {
         if (d > HG.PR + 0.12 || p.y < HG.PH - 0.4) { this.explode(); return; }
         if (this.cd <= 0) { J.state = 'live'; this.msgT = 4.5; this.ringMat.color.set(0x7cff9b); this.mineGroup.visible = false; boom(); tone(660, 0.5, 'sawtooth', 0.12, 220, 0.1); this.hud('GO!', 'MAY THE ODDS BE EVER IN YOUR FAVOR', '#7cff9b'); }
       } else if (J.state === 'dead') {
-        this.dead -= dt; if (this.dead <= 0) this.spawn();
+        this.dead -= dt; if (this.dead <= 0) { this.leave(); this.moveRig(0, 6.25, -9.2, 0); }   // dying sends you back to the treehouse
       } else if (J.state === 'live') {
         if (this.msgT > 0) { this.msgT -= dt; if (this.msgT <= 0) this.hud('', ''); }
         const dx = p.x - (HG.x + EXIT.x), dz = p.z - (HG.z + EXIT.z);
@@ -8231,12 +8266,14 @@ AFRAME.registerComponent('gt-elevator', {
       this.mon = []; this.deb = []; this.built = false; this.pi = 0; this.t = 0; this.wt = 0; this.spT = 0; this.lastBlood = true; this.started = false;
       this.hand = [null, null]; this.hp = [new T.Vector3(), new T.Vector3()]; this.hpr = [new T.Vector3(), new T.Vector3()]; this.hr = [false, false];
       this.pt = [{ tip: new T.Vector3(), mid: new T.Vector3(), ok: false }, { tip: new T.Vector3(), mid: new T.Vector3(), ok: false }];
-      this.tip = new T.Vector3(); this.mid = new T.Vector3(); this.a1 = new T.Vector3(); this.a2 = new T.Vector3(); this.q = new T.Quaternion(); this.dir = new T.Vector3();
+      this.tip = new T.Vector3(); this.mid = new T.Vector3(); this.a1 = new T.Vector3(); this.a2 = new T.Vector3(); this.q = new T.Quaternion(); this.dir = new T.Vector3(); this.a3 = new T.Vector3(); this.a5 = new T.Vector3(); this.up = new T.Vector3(0, 1, 0); this.rem = {}; this.pull = [null, null, null]; this.dang = []; this.filled = false;
       const self = this;
       this.onDown = function (e) { if (e.button === 0 && J.state === 'live' && self.built && e.target && e.target.tagName === 'CANVAS' && !self.el.sceneEl.is('vr-mode')) self.deskAttack(); };
       window.addEventListener('mousedown', this.onDown);
+      this.onK = function (e) { if (e.code === 'KeyG') { if (e.type === 'keydown' && !e.repeat) self.startPull(2); else if (e.type === 'keyup') self.endPull(2); } };
+      window.addEventListener('keydown', this.onK); window.addEventListener('keyup', this.onK);
     },
-    remove: function () { window.removeEventListener('mousedown', this.onDown); },
+    remove: function () { window.removeEventListener('mousedown', this.onDown); window.removeEventListener('keydown', this.onK); window.removeEventListener('keyup', this.onK); },
 
     build: function () {
       const g = this.group = new T.Group(); this.el.object3D.add(g);
@@ -8246,7 +8283,9 @@ AFRAME.registerComponent('gt-elevator', {
       this.PN = 600; this.pl = new T.InstancedMesh(pg, new T.MeshBasicMaterial({ color: 0x580709, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), this.PN); this.pl.frustumCulled = false; g.add(this.pl);
       DUM.scale.set(0, 0, 0); DUM.updateMatrix(); for (let i = 0; i < this.PN; i++) this.pl.setMatrixAt(i, DUM.matrix);
       this.poolMat = new T.MeshBasicMaterial({ color: 0x4a0507, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
-      this.redMat = new T.MeshLambertMaterial({ color: 0x7a0a0e, emissive: 0x2a0204 }); this.boneMat = new T.MeshLambertMaterial({ color: 0xf0e8d0 });
+      this.redMat = new T.MeshPhongMaterial({ color: 0x7a0a0e, emissive: 0x2a0204, shininess: 90, specular: 0x884444 }); this.gutMat = new T.MeshPhongMaterial({ color: 0xd98a92, emissive: 0x3a1015, shininess: 70, specular: 0x886666 }); this.heartMat = new T.MeshPhongMaterial({ color: 0x8a0a16, emissive: 0x2a0206, shininess: 90 }); this.boneMat = new T.MeshLambertMaterial({ color: 0xf0e8d0 });
+      this.sets = []; const fm = [0xc98a7a, 0xa01820, 0xe3c39a, 0x8a0f16, 0xc98a7a, 0xb04050].map(c => new T.MeshPhongMaterial({ color: c, shininess: 60, specular: 0x553333 })), cg = new T.CylinderGeometry(1, 1, 1, 6);
+      for (let q = 0; q < 5; q++) { const set = { busy: false, segs: [] }; for (let i = 0; i < 6; i++) { const row = []; for (let j = 0; j < 4; j++) { const me = new T.Mesh(cg, fm[i]); me.visible = false; me.frustumCulled = false; g.add(me); row.push(me); } set.segs.push(row); } this.sets.push(set); }
       this.built = true;
     },
     addPool: function (x, z, r) {
@@ -8264,11 +8303,13 @@ AFRAME.registerComponent('gt-elevator', {
     puff: function (p, n) { const v = this.a2; for (let i = 0; i < n; i++) { v.set((Math.random() - 0.5) * 2.5, Math.random() * 2, (Math.random() - 0.5) * 2.5); this.drops.add(p, v, 0.03, '#ffffff'); } },
 
     /* ================= the tributes ================= */
-    spawnMon: function (px, pz) {
+    spawnMon: function (px, pz, at) {
       let x, z, k = 0;
-      do { const a = Math.random() * 6.283, r = 22 + Math.random() * 68; x = HG.x + Math.cos(a) * r; z = HG.z + Math.sin(a) * r; k++; } while (k < 20 && Math.hypot(x - px, z - pz) < 18);
+      do { const a = Math.random() * 6.283, r = 22 + Math.random() * 68; x = HG.x + Math.cos(a) * r; z = HG.z + Math.sin(a) * r; k++; } while (!at && k < 20 && Math.hypot(x - px, z - pz) < 18);
+      if (at) { x = at.x; z = at.z; }
       const e = document.createElement('a-entity'); e.setAttribute('remote-monkey', { color: pickOf(['#956044', '#6a4a3a', '#b07a4a', '#4a3a30', '#a8825a']) }); e.setAttribute('position', x + ' 0 ' + z); this.el.sceneEl.appendChild(e);
-      this.mon.push({ el: e, mk: null, x: x, z: z, tx: x, tz: z, yaw: 0, hp: 100, dead: false, dt: 0, head: true, arm: [{ on: 1, h: 0, br: 0 }, { on: 1, h: 0, br: 0 }], wounds: [], lost: 0, kx: 0, kz: 0, stun: 0, cd: [0, 0, 0], spurts: [], bleed: 0, pool: null, hh: 0 });
+      this.mon.push({ el: e, mk: null, x: x, z: z, tx: x, tz: z, yaw: 0, hp: 100, dead: false, dt: 0, head: true, arm: [{ on: 1, h: 0, br: 0 }, { on: 1, h: 0, br: 0 }], wounds: [], lost: 0, kx: 0, kz: 0, stun: 0, cd: [0, 0, 0], spurts: [], bleed: 0, pool: null, hh: 0, nx: 0, lunge: 0, yaw0: at ? Math.atan2(-(HG.x - x), -(HG.z - z)) : 0 });
+      if (at) this.mon[this.mon.length - 1].yaw = Math.atan2(-(HG.x - x), -(HG.z - z));
     },
     zones: function (m) {
       const k = m.mk, z = [], v = (o, x, y, w) => o.localToWorld(new T.Vector3(x, y, w));
@@ -8284,6 +8325,7 @@ AFRAME.registerComponent('gt-elevator', {
         const a = k.arms[i], s = m.arm[i];
         if (!s.on) a.pivot.visible = false;
         else if (s.br) { a.pivot.rotation.set(0.3, 0, a.side * -0.18); a.elbow.rotation.set(-1.1, 0.6 * a.side, 0.2); }
+        if (m.lunge > 0 && s.on && !s.br) a.pivot.rotation.x = -2.0 * Math.sin(Math.max(0, m.lunge) / 0.35 * Math.PI);
       }
       if (m.dead) { o.rotation.order = 'YXZ'; o.rotation.x = -Math.min(1, m.dt / 0.7) * 1.5; }
     },
@@ -8317,7 +8359,8 @@ AFRAME.registerComponent('gt-elevator', {
       this.burst(pt, dir, 30 + len * 160, 2.5 + sp * 0.8, 2.5); swish(); splat(); m.bleed += len * 8; m.lost += len * 4;
     },
     bruise: function (m, z, pt, size) { this.wound(m, z, pt, 'bruise', size); },
-    stump: function (m, pos, rad, spurt) {
+    stump: function (m, pos, rad, spurt) { return this.stump2(m, pos, rad); },
+    stump_old: function (m, pos, rad, spurt) {
       const k = m.mk; const s = new T.Mesh(new T.CylinderGeometry(rad, rad * 1.05, 0.05, 10), this.redMat); s.position.copy(pos); k.torso.add(s);
       const b = new T.Mesh(new T.CylinderGeometry(rad * 0.35, rad * 0.35, 0.06, 6), this.boneMat); b.position.copy(pos); b.position.y += 0.005; k.torso.add(b);
       m.spurts.push({ o: s, t: 6 });
@@ -8339,13 +8382,13 @@ AFRAME.registerComponent('gt-elevator', {
       this.burst(pt, dir, 90, 5, 4); this.chunk(pt, 10); crunch(); splat(); scream(); m.bleed += 12; m.lost += 20; m.hp -= 45; if (m.hp <= 0) this.die(m);
     },
     die: function (m) {
-      if (m.dead) return; m.dead = true; m.dt = 0; scream();
+      if (m.dead || m.remote) return; m.dead = true; m.dt = 0; scream();
       m.pool = new T.Mesh(new T.CircleGeometry(1, 18).rotateX(-Math.PI / 2), this.poolMat); m.pool.scale.set(0.1, 1, 0.1); this.group.add(m.pool);
     },
     hit: function (m, z, kind, dir, sp, pt, tool) {
-      m.stun = 0.55; const sharp = sharpOf(kind), big = kind === 'axe' || kind === 'sword';
+      const h0 = m.hp; m.stun = 0.55; const sharp = sharpOf(kind), big = kind === 'axe' || kind === 'sword';
       m.kx += dir.x * (sharp ? 1.2 : 2.6); m.kz += dir.z * (sharp ? 1.2 : 2.6);
-      if (!bloodOn()) { this.puff(pt, 8); tone(140, 0.12, 'sine', 0.2, -50); return; }                // blood off: just a shove and a puff
+      if (!bloodOn()) { if (m.remote && window.JungleNet && window.JungleNet.hgSend) window.JungleNet.hgSend(m.id, sharp ? 25 : 8); this.puff(pt, 8); tone(140, 0.12, 'sine', 0.2, -50); return; }                // blood off: just a shove and a puff
       const arm = z.charAt(0) === 'a' ? +z.charAt(3) : -1;
       if (z === 'head') {
         if (m.head && big && (kind === 'axe' || sp > 2.4)) { this.behead(m, dir, pt); }
@@ -8357,11 +8400,12 @@ AFRAME.registerComponent('gt-elevator', {
         else if (sharp) { this.cut(m, z, pt, dir, 0.1, sp, 1); m.hp -= 14; }
         else { this.bruise(m, z, pt, 0.12); this.burst(pt, dir, 6, 2, 1); s.h++; m.hp -= 5; if (s.h >= 3 && !s.br) { s.br = 1; crunch(); scream(); this.burst(pt, dir, 30, 3, 2); this.chunk(pt, 3); } else thudSnd(); }
       } else {
-        if (sharp) { this.cut(m, z, pt, dir, kind === 'knife' ? 0.18 : kind === 'spear' ? 0.07 : 0.34 + Math.random() * 0.2, sp, big ? 3 : 1); m.hp -= kind === 'axe' ? 40 : kind === 'sword' ? 34 : kind === 'spear' ? 32 : 18; if (big && Math.random() < 0.35) this.chunk(pt, 6); }
+        if (sharp) { this.cut(m, z, pt, dir, kind === 'knife' ? 0.18 : kind === 'spear' ? 0.07 : 0.34 + Math.random() * 0.2, sp, big ? 3 : 1); m.hp -= kind === 'axe' ? 40 : kind === 'sword' ? 34 : kind === 'spear' ? 32 : 18; if (big && Math.random() < 0.35) this.chunk(pt, 6); if ((big || kind === 'spear') && (m.vis || 0) < 3 && Math.random() < 0.75) { m.vis = (m.vis || 0) + 1; this.viscera(m, m.mk.torso.worldToLocal(pt.clone())); } }
         else { this.bruise(m, z, pt, 0.2 + Math.random() * 0.1); this.burst(pt, dir, 8, 2, 1.5); m.hp -= 7; thudSnd(); }
       }
       if (Math.random() < 0.4) scream();
       if (tool && sharp) this.stain(tool);
+      if (m.remote) this.remoteDmg(m, h0);
       if (m.hp <= 0) this.die(m);
     },
     stain: function (it) {
@@ -8369,10 +8413,114 @@ AFRAME.registerComponent('gt-elevator', {
       const b = new T.Mesh(new T.BoxGeometry(0.052, 0.022, 0.08 + Math.random() * 0.2), this.redMat); b.position.set(0, 0, -(0.2 + Math.random() * (L - 0.2))); it.obj.add(b);
     },
 
+    /* ================= insides, pulling limbs off, other players ================= */
+    stump2: function (m, pos, rad) {
+      const k = m.mk, X = (m.extra = m.extra || []), add = (o, p) => { o.position.copy(p); k.torso.add(o); X.push(o); return o; };
+      const s = add(new T.Mesh(new T.CylinderGeometry(rad, rad * 1.05, 0.05, 12), this.redMat), pos);
+      const mu = add(new T.Mesh(new T.TorusGeometry(rad * 0.75, rad * 0.24, 6, 12), this.gutMat), pos.clone().add(new T.Vector3(0, 0.03, 0))); mu.rotation.x = Math.PI / 2;
+      add(new T.Mesh(new T.CylinderGeometry(rad * 0.35, rad * 0.35, 0.09, 8), this.boneMat), pos.clone().add(new T.Vector3(0, 0.03, 0)));
+      for (let i = 0; i < 6; i++) { const a = i / 6 * 6.283, t = new T.Mesh(new T.CylinderGeometry(0.004, 0.003, 0.1 + Math.random() * 0.08, 5), i % 2 ? this.gutMat : this.redMat); t.rotation.set((Math.random() - 0.5) * 0.7, 0, (Math.random() - 0.5) * 0.7); add(t, new T.Vector3(pos.x + Math.cos(a) * rad * 0.7, pos.y - 0.05, pos.z + Math.sin(a) * rad * 0.7)); }
+      m.spurts.push({ o: s, t: 6 });
+    },
+    viscera: function (m, p) {                                     // ribs, intestines and a beating heart pushed out of a torn torso
+      if (!bloodOn()) return; const k = m.mk, g = new T.Group(), l = Math.hypot(p.x, p.z) || 1; (m.extra = m.extra || []).push(g);
+      g.position.set(p.x / l * 0.19, Math.max(0.2, Math.min(0.65, p.y)), p.z / l * 0.19); g.rotation.y = Math.atan2(p.x, p.z); k.torso.add(g);
+      for (let i = 0; i < 5; i++) { const t = new T.Mesh(new T.TorusGeometry(0.03 + Math.random() * 0.02, 0.016, 7, 14), this.gutMat); t.position.set((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1, 0.02 + i * 0.012); t.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3); g.add(t); }
+      for (let i = 0; i < 3; i++) { const r = new T.Mesh(new T.TorusGeometry(0.065, 0.007, 5, 10, Math.PI), this.boneMat); r.position.set(0, 0.06 - i * 0.04, 0.0); r.rotation.set(0, Math.PI / 2, Math.PI / 2); g.add(r); }
+      const h = new T.Mesh(new T.SphereGeometry(0.035, 10, 8), this.heartMat); h.position.set(0.02, 0.03, 0.01); h.scale.set(1, 1.2, 0.9); g.add(h); m.heart = h;
+      const rope = new T.Mesh(new T.CylinderGeometry(0.014, 0.014, 0.3, 7), this.gutMat); rope.position.set(0, -0.16, 0.04); rope.rotation.x = 0.25; g.add(rope);
+      const w = new T.Vector3(); g.getWorldPosition(w); this.burst(w, this.a2.set(0, 0.3, 0), 40, 2, 2); this.chunk(w, 6);
+    },
+    targets: function () { const r = []; if (J.state === 'live') for (const id in this.rem) { const m = this.rem[id]; if (J.at(m.x, m.z)) r.push(m); } return this.mon.concat(r); },
+    syncRemotes: function () {
+      const N = window.JungleNet; if (!N || !N.remoteIds) return; const seen = {}, self = this;
+      N.remoteIds().forEach(function (pair) {
+        const id = pair[0], en = pair[1], c = en.components && en.components['remote-monkey']; if (!c || !c.arms || c.arms.length !== 2 || !c.torso) return; seen[id] = 1; let r = self.rem[id];
+        if (!r || r.mk !== c) { r = self.rem[id] = { remote: true, id: id, el: en, mk: c, hp: 100, dead: false, head: true, arm: [{ on: 1, h: 0, br: 0 }, { on: 1, h: 0, br: 0 }], wounds: [], lost: 0, kx: 0, kz: 0, stun: 0, cd: [0, 0, 0], spurts: [], bleed: 0, pool: null, dt: 0, hh: 0 }; if (!c._hgPost) { c._hgPost = 1; const orig = c.tick; c.tick = function (t, d) { orig.call(c, t, d); self.postR(r); }; } }
+        r.x = en.object3D.position.x; r.z = en.object3D.position.z;
+      });
+      Object.keys(this.rem).forEach(function (id) { if (!seen[id]) delete self.rem[id]; });
+    },
+    postR: function (r) {                                         // another player's avatar: keep their wounds only while they are in the arena
+      if (J.at(r.x, r.z)) { this.post(r); return; }
+      if (!r.head || !r.arm[0].on || !r.arm[1].on || r.wounds.length || (r.extra && r.extra.length)) {
+        r.head = true; r.arm[0].on = r.arm[1].on = 1; r.hp = 100; r.mk.headG.visible = true; r.mk.arms.forEach(function (a) { a.pivot.visible = true; });
+        r.wounds.forEach(function (W) { if (W.g.parent) W.g.parent.remove(W.g); }); r.wounds.length = 0; (r.extra || []).forEach(function (o) { if (o.parent) o.parent.remove(o); }); r.extra = []; r.spurts.length = 0; r.heart = null; r.vis = 0;
+      }
+    },
+    remoteDmg: function (m, h0) { const N = window.JungleNet; let d = h0 - m.hp; if (!m.head) d = Math.max(d, 150); if (d > 0 && N && N.hgSend) N.hgSend(m.id, Math.min(150, Math.round(d))); m.hp = 100; },
+    fillPeds: function (pp) {                                      // a monkey on every other pedestal
+      this.filled = true; const self = this; J.peds.forEach(function (p) { if (Math.hypot(p.x - pp.x, p.z - pp.z) > 1.5) self.spawnMon(0, 0, p); });
+    },
+    clearAll: function () {
+      this.filled = false; for (let h = 0; h < 3; h++) this.endPull(h);
+      this.mon.forEach(function (m) { if (m.el.parentNode) m.el.parentNode.removeChild(m.el); if (m.pool) this.group.remove(m.pool); }, this); this.mon.length = 0;
+      this.deb.forEach(function (d) { this.group.remove(d.o); }, this); this.deb.length = 0; this.dang.forEach(function (d) { this.hideSet(d.set); }, this); this.dang.length = 0;
+    },
+    npcAttack: function (m) {
+      if (this.t < m.nx || m.stun > 0) return; m.nx = this.t + 0.9 + Math.random() * 0.5; m.lunge = 0.35;
+      const n = m.arm[0].on + m.arm[1].on; J.hurt(n ? 6 + Math.random() * 7 : 3); tone(180, 0.1, 'square', 0.12, -60);
+    },
+    reach: function (h, out) {
+      if (h < 2) return out.copy(this.hp[h]);
+      const head = document.getElementById('head').object3D; head.getWorldPosition(out); head.getWorldQuaternion(this.q); this.dir.set(0, 0, -1).applyQuaternion(this.q); return out.addScaledVector(this.dir, 1.1);
+    },
+    startPull: function (h) {                                      // grip (VR) / hold G (desktop) on an arm or head, then pull away
+      if (!this.built || J.state !== 'live' || this.pull[h] || J.getHeld(h) || !bloodOn()) return;
+      const set = this.sets.find(function (q) { return !q.busy; }); if (!set) return;
+      const R = this.reach(h, this.a3).clone(), lim = h === 2 ? 0.5 : 0.15; let best = null, bd = 9;
+      this.targets().forEach(function (m) { if (!m.mk) return; this.zones(m).forEach(function (z) { if (z.id === 'torso') return; z.pts.forEach(function (pt) { const d = pt.distanceTo(R) - z.r; if (d < lim && d < bd) { bd = d; best = { m: m, z: z, pt: pt }; } }); }); }, this);
+      if (!best) return; const m = best.m, zid = best.z.id, part = zid === 'head' ? m.mk.headG : m.mk.arms[+zid.charAt(3)].pivot; part.updateWorldMatrix(true, false);
+      set.busy = true; this.pull[h] = { m: m, zid: zid, part: part, loc: part.worldToLocal(best.pt.clone()), set: set, t0: this.t, rest: best.pt.distanceTo(R), last: 0 };
+      tone(220, 0.2, 'sawtooth', 0.1, -90); noise(0.1, 0.4, 700);
+    },
+    endPull: function (h) { const p = this.pull[h]; if (!p) return; this.hideSet(p.set); this.pull[h] = null; },
+    hideSet: function (set) { set.segs.forEach(function (row) { row.forEach(function (me) { me.visible = false; }); }); set.busy = false; },
+    drawSet: function (set, a, e, ten, flop) {                     // gooey strands of skin, fat and blood that thin out in the middle like pulled cheese
+      const ax = this.a1.copy(e).sub(a), L = ax.length() || 0.001, u = ax.clone().multiplyScalar(1 / L), side = new T.Vector3(-u.z, 0, u.x);
+      if (side.lengthSq() < 1e-4) side.set(1, 0, 0); side.normalize(); const up2 = new T.Vector3().crossVectors(u, side), tn = Math.min(1, ten), sag = (0.2 + flop) * (1 - tn * 0.85), base = 0.015 * (1.25 - tn * 0.8);
+      for (let i = 0; i < 6; i++) {
+        const ang = i / 6 * 6.283 + 0.4, ox = Math.cos(ang) * 0.03 * (1 - tn * 0.6), oy = Math.sin(ang) * 0.03 * (1 - tn * 0.6); let prev = null;
+        for (let j = 0; j <= 4; j++) {
+          const t = j / 4, w = Math.sin(t * Math.PI), pp = new T.Vector3().copy(a).addScaledVector(u, L * t).addScaledVector(side, ox * (0.25 + w)).addScaledVector(up2, oy * (0.25 + w)); pp.y -= sag * w;
+          if (prev) { const me = set.segs[i][j - 1], d = new T.Vector3().subVectors(pp, prev), l = d.length() || 0.001, r = base * (0.3 + 1.7 * Math.pow(Math.abs((j - 0.5) / 4 - 0.5) * 2, 1.4)); me.visible = true; me.position.copy(prev).add(pp).multiplyScalar(0.5); me.quaternion.setFromUnitVectors(this.up, d.multiplyScalar(1 / l)); me.scale.set(r, l, r); }
+          prev = pp;
+        }
+      }
+    },
+    updatePull: function (h, dt) {
+      const p = this.pull[h]; if (!p) return; const m = p.m;
+      if (J.state !== 'live' || (p.zid === 'head' ? !m.head : !m.arm[+p.zid.charAt(3)].on) || (!m.remote && m.dead && false)) { this.endPull(h); return; }
+      p.part.updateWorldMatrix(true, false); const A = p.part.localToWorld(this.a3.copy(p.loc)).clone(), H = this.reach(h, this.a5);
+      const ext = h === 2 ? (this.t - p.t0) * 0.55 : 0, d = A.distanceTo(H) + ext, stretch = Math.max(0, d - p.rest), thr = p.zid === 'head' ? 0.8 : 0.55, ten = stretch / thr;
+      const dirH = H.clone().sub(A).normalize(), E = A.clone().addScaledVector(dirH, d);
+      this.drawSet(p.set, A, E, ten, 0);
+      if (!m.remote) { m.stun = 0.3; m.kx += dirH.x * dt * 3; m.kz += dirH.z * dt * 3; m.hp -= dt * 5; }
+      p.last -= dt; if (p.last <= 0) { p.last = 0.12; const mid = A.clone().lerp(E, 0.5); mid.y -= 0.1 * (1 - Math.min(1, ten)); this.burst(mid, this.a2.set(0, -1, 0), 2 + Math.floor(ten * 4), 0.5, 0.4); if (Math.random() < 0.5) noise(0.05, 0.3, 500); if (Math.random() < 0.15) scream(); }
+      if (ten >= 1) this.tear(h, p, A, E);
+    },
+    tear: function (h, p, A, E) {
+      const m = p.m, dir = E.clone().sub(A).normalize(), ai = p.zid === 'head' ? -1 : +p.zid.charAt(3), nd = this.deb.length;
+      if (ai < 0) this.behead(m, dir, A); else this.sever(m, ai, dir, A);
+      const db = this.deb[this.deb.length - 1]; if (this.deb.length > nd && db) db.v.copy(dir).multiplyScalar(4).add(this.a2.set(0, 2.2, 0));
+      if (m.remote) { const N = window.JungleNet; if (N && N.hgSend) N.hgSend(m.id, ai < 0 ? 200 : 50); m.hp = 100; }
+      this.burst(A, dir, 160, 6, 5); this.chunk(A, 18); crunch(); splat();
+      this.dang.push({ set: p.set, a: A.clone(), e: E.clone(), v: dir.clone().multiplyScalar(-1.5), len: Math.max(0.5, A.distanceTo(E)), life: 7, last: 0 }); this.pull[h] = null;   // the torn strands snap back and dangle off the stump
+    },
+    updateDangle: function (dt) {
+      for (let i = this.dang.length - 1; i >= 0; i--) {
+        const d = this.dang[i]; d.life -= dt; d.v.y -= 9.8 * dt; d.e.addScaledVector(d.v, dt);
+        const df = this.a5.copy(d.e).sub(d.a), l = df.length(); if (l > d.len) { d.e.copy(d.a).addScaledVector(df, d.len / l); d.v.multiplyScalar(0.6); }
+        const fl = J.floorAt(d.e.x, d.e.z, d.e.y + 0.5) + 0.02; if (d.e.y < fl) { d.e.y = fl; d.v.set(0, 0, 0); }
+        this.drawSet(d.set, d.a, d.e, 0.1, 0.1); d.last -= dt; if (d.last <= 0 && d.life > 1) { d.last = 0.25; this.burst(d.e, this.a2.set(0, -1, 0), 2, 0.3, 0.3); }
+        if (d.life <= 0) { this.hideSet(d.set); this.dang.splice(i, 1); }
+      }
+    },
+
     /* ================= attacking ================= */
     scanZones: function (h, tool, sp, a0, a1, b0, b1) {
       let best = null, bs = 9; const self = this, near = a1;
-      this.mon.forEach(function (m) {
+      this.targets().forEach(function (m) {
         if (!m.mk || m.cd[h] > self.t || Math.hypot(m.x - near.x, m.z - near.z) > 4) return;
         self.zones(m).forEach(function (z) { z.pts.forEach(function (pt) { const d = Math.min(sd(a0, a1, pt), sd(b0, b1, pt)) / (z.r + (tool ? 0.04 : 0.02)); if (d < 1 && d < bs) { bs = d; best = { m: m, z: z, pt: pt }; } }); });
       });
@@ -8392,7 +8540,7 @@ AFRAME.registerComponent('gt-elevator', {
       head.object3D.getWorldPosition(o); head.object3D.getWorldQuaternion(q); d.applyQuaternion(q);
       const reach = 1.6 + (tool ? (REACH[tool.kind] || 0.5) * 0.6 : 0); let best = null, bt = 99;
       if (tool) tool.swing = 0.22;
-      this.mon.forEach(function (m) {
+      this.targets().forEach(function (m) {
         if (!m.mk || Math.hypot(m.x - o.x, m.z - o.z) > reach + 1) return;
         this.zones(m).forEach(function (z) { z.pts.forEach(function (pt) { const w = pt.clone().sub(o), t = w.dot(d); if (t < 0 || t > reach) return; if (w.addScaledVector(d, -t).length() < z.r && t < bt) { bt = t; best = { m: m, z: z, pt: pt }; } }); });
       }, this);
@@ -8408,15 +8556,16 @@ AFRAME.registerComponent('gt-elevator', {
         if (m.pool) { const r = Math.min(2.0, 0.15 + m.lost * 0.03); m.pool.scale.set(r, 1, r); m.pool.position.set(m.x, J.floorAt(m.x, m.z, 99) + 0.04, m.z); }
         k.setTarget(m.x, J.floorAt(m.x, m.z, 99) + 0.16, m.z, m.yaw); return;
       }
-      m.stun -= dt; let sp = 1.0;
+      if (J.state !== 'live') { k.setTarget(m.x, J.floorAt(m.x, m.z, 99), m.z, m.yaw); return; }
+      m.stun -= dt; m.lunge -= dt; let sp = 1.0;
       const lost = (m.arm[0].on ? (m.arm[0].br ? 0.6 : 1) : 0.45) * (m.arm[1].on ? (m.arm[1].br ? 0.6 : 1) : 0.45);
       const dx = m.x - pp.x, dz = m.z - pp.z, dp = Math.hypot(dx, dz); let wx, wz;
-      if (dp < 10) { wx = dx / dp; wz = dz / dp; sp = 2.0; } else { if (Math.hypot(m.tx - m.x, m.tz - m.z) < 2) { const a = Math.random() * 6.283, r = 20 + Math.random() * 70; m.tx = HG.x + Math.cos(a) * r; m.tz = HG.z + Math.sin(a) * r; } const ex = m.tx - m.x, ez = m.tz - m.z, el = Math.hypot(ex, ez) || 1; wx = ex / el; wz = ez / el; }
+      if (dp < 55) { wx = -dx / dp; wz = -dz / dp; sp = 2.8; if (dp < 1.4) { sp = 0; this.npcAttack(m); } } else { if (Math.hypot(m.tx - m.x, m.tz - m.z) < 2) { const a = Math.random() * 6.283, r = 20 + Math.random() * 70; m.tx = HG.x + Math.cos(a) * r; m.tz = HG.z + Math.sin(a) * r; } const ex = m.tx - m.x, ez = m.tz - m.z, el = Math.hypot(ex, ez) || 1; wx = ex / el; wz = ez / el; }
       sp *= lost * (m.hp < 35 ? 0.6 : 1); if (m.stun > 0) sp = 0;
       m.x += (wx * sp + m.kx) * dt; m.z += (wz * sp + m.kz) * dt; m.kx *= Math.exp(-5 * dt); m.kz *= Math.exp(-5 * dt);
       const tr = J.trunks; for (let i = 0; i < tr.length; i++) { const t = tr[i], tx = m.x - t.x, tz = m.z - t.z, md = t.r + 0.3; if (tx * tx + tz * tz < md * md) { const d = Math.hypot(tx, tz) || 1; m.x = t.x + tx / d * md; m.z = t.z + tz / d * md; } }
       const rx = m.x - HG.x, rz = m.z - HG.z, rr = Math.hypot(rx, rz); if (rr > HG.R - 6) { m.x = HG.x + rx / rr * (HG.R - 6); m.z = HG.z + rz / rr * (HG.R - 6); }
-      if (sp > 0.05) m.yaw = Math.atan2(-wx, -wz);
+      if (sp > 0.05 || dp < 1.5) m.yaw = Math.atan2(-wx, -wz);
       k.setTarget(m.x, J.floorAt(m.x, m.z, 99), m.z, m.yaw);
       m.bleed = 0; m.wounds.forEach(function (W) { if (W.type === 'gash') m.bleed += Math.max(0, 1 - W.age / 40) * W.size * 5; });
       m.hp -= m.bleed * dt * 0.5; m.lost += m.bleed * dt * 0.3; if (m.hp <= 0) this.die(m);
@@ -8426,13 +8575,15 @@ AFRAME.registerComponent('gt-elevator', {
       const dt = Math.min((dtMs || 16) / 1000, 0.05), rig = document.getElementById('rig'); if (!rig) return;
       this.t += dt; const pp = rig.object3D.position;
       const bo = bloodOn(); if (bo !== this.lastBlood) { this.lastBlood = bo; this.mon.forEach(function (m) { m.wounds.forEach(function (W) { W.g.visible = bo; }); }); this.pl.visible = bo; this.chunks.m.visible = bo; this.mon.forEach(function (m) { if (m.pool) m.pool.visible = bo; }); }
-      if (J.state === 'idle') return;
-      if (!this.started) { this.started = true; for (let i = 0; i < 8; i++) this.spawnMon(pp.x, pp.z); }
+      if (!this.hudEl) { const d = document.createElement('div'); d.style.cssText = 'position:fixed;z-index:13;left:14px;bottom:14px;padding:10px 14px;border:2px solid #ff5a5a;border-radius:12px;background:#3a0a0a;color:#ffd0d0;font-weight:800;pointer-events:none;display:none'; document.body.appendChild(d); this.hudEl = d; }
+      if (J.state === 'idle') { this.hudEl.style.display = 'none'; if (this.filled) this.clearAll(); return; }
+      this.hudEl.style.display = 'block'; this.hudEl.textContent = '\u2764 ' + Math.max(0, Math.round(J.php())) + ' HP';
+      if (!this.filled && J.state === 'countdown') this.fillPeds(pp);
       this.drops.update(dt, (a) => { if (Math.random() < 0.7) this.addPool(a.p.x, a.p.z, a.s * (2 + Math.random() * 3)); }); this.chunks.update(dt, null);
       /* monkeys */
       this.mon.forEach(function (m) {
         if (!m.mk) { const c = m.el.components['remote-monkey']; if (c && c.arms && c.arms.length === 2 && c.torso) { m.mk = c; const orig = c.tick, self = this; c.tick = function (t, d) { orig.call(c, t, d); self.post(m); }; } return; }
-        this.tickMon(m, dt, pp);
+        this.tickMon(m, dt, pp); if (m.heart && !m.dead) m.heart.scale.setScalar(1 + 0.25 * Math.max(0, Math.sin(this.t * 9)));
         m.spurts.forEach(function (s) {                                      // blood pumping out of the stumps
           if (s.t <= 0 || !bloodOn()) return; s.t -= dt;
           if (Math.sin(s.t * 9) > -0.2) { s.o.getWorldPosition(this.a1); this.a2.set((Math.random() - 0.5) * 0.6, 1, (Math.random() - 0.5) * 0.6); this.burst(this.a1, this.a2, 4, 2.2 + s.t * 0.3, 1); }
@@ -8453,15 +8604,17 @@ AFRAME.registerComponent('gt-elevator', {
       /* hands: fists and held weapons */
       for (let h = 0; h < 2; h++) {
         if (!this.hand[h]) this.hand[h] = document.getElementById(h ? 'rightHand' : 'leftHand'); const el = this.hand[h]; if (!el) continue;
+        if (!el._hgp) { el._hgp = 1; el.addEventListener('gripdown', () => setTimeout(() => this.startPull(h), 30)); el.addEventListener('gripup', () => this.endPull(h)); }
         el.object3D.getWorldPosition(this.hp[h]); this.sweep(h, J.getHeld(h), dt);
       }
+      for (let h = 0; h < 3; h++) this.updatePull(h, dt); this.updateDangle(dt); this.syncRemotes();
       const dk = J.getHeld(2); if (dk && dk.swing !== undefined) { if (dk.swing > 0) { dk.swing -= dt; dk.obj.rotation.x = 0.35 - Math.sin((1 - Math.max(0, dk.swing) / 0.22) * Math.PI) * 1.6; } else { dk.obj.rotation.x = 0.35; dk.swing = undefined; } }
       /* keep the arena stocked with live tributes, clear away old corpses */
       this.spT += dt;
       if (this.spT > 3) {
         this.spT = 0; const alive = this.mon.filter(function (m) { return !m.dead; }).length;
-        if (alive < 8) this.spawnMon(pp.x, pp.z);
-        if (this.mon.length > 14) { const old = this.mon.find(function (m) { return m.dead && m.dt > 40; }); if (old) { old.el.parentNode && old.el.parentNode.removeChild(old.el); if (old.pool) this.group.remove(old.pool); this.mon.splice(this.mon.indexOf(old), 1); } }
+        if (J.state === 'live' && alive < 5) this.spawnMon(pp.x, pp.z);
+        if (this.mon.length > 40) { const old = this.mon.find(function (m) { return m.dead && m.dt > 40; }); if (old) { old.el.parentNode && old.el.parentNode.removeChild(old.el); if (old.pool) this.group.remove(old.pool); this.mon.splice(this.mon.indexOf(old), 1); } }
       }
     }
   });
