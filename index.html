@@ -3630,7 +3630,8 @@
         /* ---- arms follow the real player's hands (two-bone IK: shoulder -> elbow -> hand) ---- */
         this.handAge += d;
         const wantIK = this.hasHands && this.handAge < .7;
-        this.ikW += ((wantIK ? 1 : 0) - this.ikW) * Math.min(1, (wantIK ? 10 : 5) * d);
+        const ikTarget = wantIK ? 1 - Math.min(1, walk * 1.6) : 0;          // while walking on the ground, the original walking arms take over
+        this.ikW += (ikTarget - this.ikW) * Math.min(1, 10 * d);
         if (this.ikW > .01) {
           const A = .56, B = .52, kk = 1 - Math.exp(-20 * d);
           this.torso.updateMatrix(); this.tInv.copy(this.torso.matrix).invert();
