@@ -3619,7 +3619,7 @@
         this.torso.position.y = this.OY + Math.abs(sw) * .035 * walk + Math.sin(clk * 2.2) * .004 - ab * .03;
         this.torso.rotation.x = -(.06 + walk * .1) * (1 - cb) - cb * .12;
         this.headG.rotation.y = Math.sin(clk * .75) * .1 * (1 - L);
-        this.headG.rotation.x = -L * .5 + Math.sin(clk * 11) * .05 * L - cb * .55 + ab * -.1;
+        this.headG.rotation.x = 0 - cb * .55 + ab * -.1;
         this.arms.forEach(a => {
           const ph = this.phase + (a.side > 0 ? Math.PI : 0);
           let ax = Math.sin(ph) * .75 * walk + Math.sin(clk * 1.7 + a.side) * .06;
