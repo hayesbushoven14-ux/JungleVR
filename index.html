@@ -6262,6 +6262,29 @@ AFRAME.registerComponent('winter-world', {
     wreath(0, PY + 2.45, -6.2, 0);
     [-1.7, 1.7].forEach(function (x) { for (let k = 0; k < 3; k++) cane(x * (1 + k * 0.45), heightAt(x, 6.5 + k * 0.6), 6.5 + k * 0.6, 0.4); });
 
+    /* ---- the caves and the mines get Christmas too (same group, so they vanish with everything else on Dec 26) ---- */
+    const CAVE_Z = 400, MINE_Z = -400;                                   // world z of the Crystal Cavern and the Mines centres (x = 0 for both)
+    const caveY = function (x, z) { return window.JungleCave ? window.JungleCave.floorAt(x, z) : 0; };
+    const mineY = function (x, z) { return window.JungleMines ? window.JungleMines.floorAt(x, z) : 0; };
+    // Crystal Cavern: around where you arrive (0,-22) and the exit arch (0,-34)
+    [[-5, -18, 1.2], [5.5, -18.5, 1.2], [-8, -26, 1.0], [8, -27, 1.0]].forEach(function (t) {
+      const x = t[0], z = CAVE_Z + t[1]; tree(x, caveY(x, z), z, t[2], true); addObs(x, z, 0.5 * t[2]);
+    });
+    [[-3.6, -29.5, 1.1], [3.6, -29.5, 1.1], [-11, -20, 1.0]].forEach(function (m) {
+      const x = m[0], z = CAVE_Z + m[1]; snowman(x, caveY(x, z), z, m[2], 0, CAVE_Z - 22); addObs(x, z, 0.5 * m[2]);
+    });
+    [-2.4, 2.4].forEach(function (x) { for (let k = 0; k < 2; k++) { const z = CAVE_Z - 31.6 + k * 0.7; cane(x * (1 + k * 0.4), caveY(x, z), z, 0.4); } });
+    [[-4, -23], [4, -23.5], [-9.5, -23], [9.5, -24]].forEach(function (g) { const z = CAVE_Z + g[1]; present(g[0], caveY(g[0], z), z); });
+    // Mines: around the elevator station (kept off the minecart tracks and the Equipment stall)
+    [[5.5, 5.5, 1.2], [5.5, -5.5, 1.2], [-5.5, -5.5, 1.2]].forEach(function (t) {
+      const x = t[0], z = MINE_Z + t[1]; tree(x, mineY(x, z), z, t[2], true); addObs(x, z, 0.5 * t[2]);
+    });
+    [[10, 6, 1.1], [-10, -8, 1.1], [8, -12, 1.1], [-12, 12, 1.0]].forEach(function (m) {
+      const x = m[0], z = MINE_Z + m[1]; snowman(x, mineY(x, z), z, m[2], 0, MINE_Z); addObs(x, z, 0.5 * m[2]);
+    });
+    [7, 7.8].forEach(function (x) { const z = MINE_Z - 4.6; cane(x, mineY(x, z), z, 0.4); });
+    [[8, -6], [-8, -5], [6.5, 9]].forEach(function (g) { const z = MINE_Z + g[1]; present(g[0], mineY(g[0], z), z); });
+
     /* ---- Christmas lights ---- */
     ring(0, PY + 3.62, -12, 5.5, 64, 8, 0.25);
     ring(-14, PY + 3.42, -12, 5.1, 48, 8, 0.22);
@@ -6326,6 +6349,21 @@ AFRAME.registerComponent('winter-world', {
     const tex = new T.CanvasTexture(cv); if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
     const sign = new T.Mesh(new T.PlaneGeometry(3.4, 0.6), new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide, toneMapped: false }));
     sign.position.set(0, PY + 3.05, -6.0); grp.add(sign);
+
+    /* ---- a countdown + MERRY CHRISTMAS signboard on two posts in the Crystal Cavern and in the Mines ---- */
+    const postMat = new T.MeshLambertMaterial({ color: 0x6b4a2f, flatShading: true });
+    const board = function (x, y, z, fx, fz) {
+      const g2 = new T.Group(); g2.position.set(x, y, z); g2.rotation.y = Math.atan2(fx - x, fz - z);
+      [-1.25, 1.25].forEach(function (px) { const p = new T.Mesh(new T.CylinderGeometry(0.07, 0.08, 3.3, 7), postMat); p.position.set(px, 1.65, 0); g2.add(p); });
+      const c2 = document.createElement('canvas'); c2.width = 512; c2.height = 256;
+      const t2 = new T.CanvasTexture(c2); if (T.SRGBColorSpace) t2.colorSpace = T.SRGBColorSpace;
+      const cd = new T.Mesh(new T.PlaneGeometry(2.2, 1.1), new T.MeshBasicMaterial({ map: t2, side: T.DoubleSide, toneMapped: false })); cd.position.set(0, 2.3, 0.05); g2.add(cd);
+      const bn = new T.Mesh(new T.PlaneGeometry(2.8, 0.5), new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide, toneMapped: false })); bn.position.set(0, 3.15, 0.05); g2.add(bn);
+      grp.add(g2); self.cdSigns.push({ canvas: c2, tex: t2 });
+    };
+    board(6.5, caveY(6.5, CAVE_Z - 25), CAVE_Z - 25, 0, CAVE_Z - 22);
+    board(7.5, mineY(7.5, MINE_Z - 7.5), MINE_Z - 7.5, 0, MINE_Z);
+    this.updateCountdown(true);
   },
 
   updateCountdown: function (force) {
