@@ -3423,6 +3423,7 @@
         const mouthG = this.mouthG = new T.Group(); mp.add(mouthG);
         this.mouth = sphere(1, this.mouthMat, [0, 0, 0], [.1, .006, .03], mouthG, 20, 12);
         this.tongue = sphere(1, this.tongueMat, [0, 0, -.022], [.05, .03, .02], mouthG, 12, 8);
+        this.jaw = sphere(.13, this.fur, [0, 0, 0], [1.4, .45, 1], mouthG, 16, 10); this.jaw.visible = false;   // chin that drops away when the mouth gapes
         this.fangs = []; this.lowerFangs = [];
         [-1, 1].forEach(sd => {
           const f = add(new T.ConeGeometry(.016, .06, 8), this.toothMat, [sd * .05, 0, -.03], null, mouthG); f.rotation.x = Math.PI; this.fangs.push(f);
@@ -3582,10 +3583,13 @@
         });
 
         /* ---- mouth: thin line when quiet, wide open when talking ---- */
-        const hw = .10 + L * .03, hh = .006 + L * .09;
-        this.mouth.scale.set(hw, hh, .03);
-        this.mouthP.rotation.x = -(this.mPhi + L * .1);                 // chin drops as the mouth opens
-        this.mouthG.position.z = -this.mR - .004 - L * .01;
+        // Huge gape: the mouth stretches almost the width of the head and as tall as the body, hanging down from the mouth line
+        const hw = .10 + L * .2, hh = .006 + L * .42;
+        this.mouth.scale.set(hw, hh, .03 + L * .12);
+        this.mouthP.rotation.x = -(this.mPhi + L * .1);
+        this.mouthG.position.set(0, -hh + .006, -this.mR - .004 - L * .03);   // top lip stays put, the jaw drops
+        this.jaw.visible = L > .08;
+        this.jaw.scale.set(hw / .13 * 1.05, .5, .9); this.jaw.position.set(0, -hh * 2 + .01, .03);
         this.tongue.visible = L > .15;
         this.tongue.scale.set(hw * .55, hh * .45, .02); this.tongue.position.set(0, -hh * .5, -.022);
         this.fangs.forEach((f, i) => { f.visible = lion && L > .08; f.position.set((i ? 1 : -1) * hw * .55, hh * .75, -.03); f.scale.set(1, .8 + L * .6, 1); });
@@ -3615,7 +3619,7 @@
         this.torso.position.y = this.OY + Math.abs(sw) * .035 * walk + Math.sin(clk * 2.2) * .004 - ab * .03;
         this.torso.rotation.x = -(.06 + walk * .1) * (1 - cb) - cb * .12;
         this.headG.rotation.y = Math.sin(clk * .75) * .1 * (1 - L);
-        this.headG.rotation.x = -L * .28 + Math.sin(clk * 11) * .05 * L - cb * .55 + ab * -.1;
+        this.headG.rotation.x = -L * .5 + Math.sin(clk * 11) * .05 * L - cb * .55 + ab * -.1;
         this.arms.forEach(a => {
           const ph = this.phase + (a.side > 0 ? Math.PI : 0);
           let ax = Math.sin(ph) * .75 * walk + Math.sin(clk * 1.7 + a.side) * .06;
