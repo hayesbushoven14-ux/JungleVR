@@ -69,7 +69,7 @@
     <p class="sub">Step 1 · Jungle world + tracked VR hands</p>
     <button id="enterVR" disabled>Loading…</button>
     <p id="status">Loading the jungle…</p>
-    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump<br>🐒 Monkeys: stand by a tree and press E (VR: squeeze TRIGGER on the trunk, pull hands down to climb). You fall after 30s! 🐊 Crocodiles can't climb.<br>🪢 Ropes: squeeze TRIGGER near a rope to swing (left stick pumps, let go to fly; desktop: E to grab, Space/E to let go).<br>🛗 Elevator: stand in the cab in the middle of the treehouse and touch a button (desktop: click it). Bottom button = THE MINES.</p>
+    <p class="hint">Desktop preview: click &amp; drag to look · W A S D to walk · Shift to sprint · Space to jump<br>🐒 Monkeys: stand by a tree and press E (VR: squeeze TRIGGER on the trunk, pull hands down to climb). You fall after 30s! 🐊 Crocodiles can't climb.<br>🪢 Ropes (only in the Crystal Cavern, hanging from the ceiling): squeeze TRIGGER near a rope to grab it. Pull your hand down or push the right stick up to climb, left stick swings, let go to fly. Desktop: E grab, W/S climb, arrows swing, Space/E let go.<br>🛗 Elevator: stand in the cab in the middle of the treehouse and touch a button (desktop: click it). Bottom button = THE MINES.</p>
   </div>
 
   <button id="openLobby" style="position:fixed;z-index:8;right:14px;top:14px;padding:10px 14px;border:2px solid #7cff9b;border-radius:12px;background:#103d2b;color:#eafff1;font-weight:700;display:none">Treehouse Computer</button>
@@ -88,7 +88,7 @@
     <a-entity jungle-world></a-entity>
     <!-- Big Crystal Cavern map (you are teleported here from the jungle caves) -->
     <a-entity cave-world></a-entity>
-    <!-- Rope swings (jungle + Crystal Cavern), cavern details and the lake crocodile -->
+    <!-- Ceiling ropes (Crystal Cavern only) and cavern details -->
     <a-entity rope-world></a-entity>
     <a-entity mines-world></a-entity>
     <!-- Mines equipment: backpack, pickaxe, minable gems, gem bin (only exists inside the mines) -->
@@ -419,11 +419,7 @@
     }
     // True if (x, z) is somewhere we do not want trees, rocks or bushes
     // Rope-swing frames in the jungle (beam runs along 'angle'; ropes swing across it)
-    const JUNGLE_ROPES = [
-      { x: -9, z: 14, angle: 0, span: 8, n: 3 },        // between the stairs and the west pond
-      { x: 25, z: 9, angle: 0, span: 8, n: 3 },         // swing out over the east pond
-      { x: -24, z: 2, angle: 0, span: 8, n: 3 }         // swing out over the west pond
-    ];
+    const JUNGLE_ROPES = [];      // ropes only exist in the Crystal Cavern now (none in the jungle or the mines)
     function nearFeature(x, z, pad) {
       for (const f of JUNGLE_ROPES) if (Math.hypot(x - f.x, z - f.z) < f.span / 2 + 5 + pad) return true;
       for (const p of PONDS) if (Math.hypot(x - p.x, z - p.z) < p.r + 4 + pad) return true;
@@ -1026,7 +1022,7 @@
           self.skin.color.set(self.triggerPressed ? '#68452c' : '#38251e');
         };
         this.applyProfile = function () {
-          self.base.set(window.JungleLionMe ? '#3f7a33' : window.JungleProfile.hex);
+          self.base.set(window.JungleLionMe ? (window.JungleItColor ? window.JungleItColor() : '#3f7a33') : window.JungleProfile.hex);
           self.updateHand();
         };
         window.addEventListener('jvr-profile', this.applyProfile);
@@ -1159,7 +1155,7 @@
         makeArm(-1);
         makeArm(1);
 
-        this.applyProfile = () => { this.fur.color.set(window.JungleLionMe ? '#3f7a33' : window.JungleProfile.hex); };
+        this.applyProfile = () => { this.fur.color.set(window.JungleLionMe ? (window.JungleItColor ? window.JungleItColor() : '#3f7a33') : window.JungleProfile.hex); };
         window.addEventListener('jvr-profile', this.applyProfile);
         this.applyProfile();
       },
@@ -1659,17 +1655,44 @@
           }
         };
 
-        JUNGLE_ROPES.forEach((f) => makeFrame({ x: f.x, z: f.z, angle: f.angle, span: f.span, n: f.n, style: 'jungle', floor: jungleFloor }));
+        /* ---- cave ropes: they hang straight down from the cavern ceiling (no bars, no pillars) ---- */
         const CAVE_FRAMES = [
           { x: -18, z: -8, angle: 0, span: 8, n: 3 },       // west of the arrival spot
           { x: 14, z: -4, angle: 0, span: 8, n: 3 },        // south shore: swing out over the lake
           { x: -14, z: 20, angle: 0.5, span: 8, n: 3 },
-          { x: 24, z: -21, angle: -0.4, span: 8, n: 3 }
+          { x: 24, z: -21, angle: -0.4, span: 8, n: 3 },
+          { x: -28, z: 4, angle: 1.2, span: 8, n: 3 },
+          { x: 6, z: 28, angle: 0, span: 8, n: 3 }
         ];
-        CAVE_FRAMES.forEach((f) => makeFrame({ x: C.x + f.x, z: C.z + f.z, angle: f.angle, span: f.span, n: f.n, style: 'cave', floor: caveFloor }));
+        const makeCeilingRopes = (f) => {
+          const dx = Math.cos(f.angle), dz = Math.sin(f.angle), n = f.n || 3;
+          for (let i = 0; i < n; i++) {
+            const lx = n === 1 ? 0 : (i / (n - 1) - 0.5) * (f.span - 2.4);
+            const lxx = f.x + dx * lx, lzz = f.z + dz * lx, wx = C.x + lxx, wz = C.z + lzz;
+            const d = Math.hypot(lxx, lzz);
+            const ceil = C.H * Math.sqrt(Math.max(0.03, 1 - (d / C.DR) * (d / C.DR)));       // cavern ceiling height above this spot
+            const ay = ceil - 0.35;
+            const len = Math.max(4, ay - (caveFloor(wx, wz) + 1.3));                        // reaches almost to the floor
+            mesh(dodeG, M.stone2, wx, ay + 0.3, wz, 0.8, 0.5, 0.8);                         // rock knob it grows out of
+            mesh(new T.TorusGeometry(0.17, 0.04, 6, 12), M.iron, wx, ay - 0.08, wz, 1, 1, 1).rotation.x = Math.PI / 2;   // iron ring
+            makeRope(wx, ay, wz, len, 0.4);
+          }
+        };
+        CAVE_FRAMES.forEach(makeCeilingRopes);
 
         this.decorateCave(CAVE_FRAMES, rng, pick);
-        this.buildCroc(rng);
+        // (no crocodile in the lake any more)
+
+        // while you are the "it" player your hands / arms follow the skin: gold lion in the jungle, green crocodile in the cave
+        if (!window.JungleItColor) window.JungleItColor = function () {
+          const r = document.querySelector('#rig'), pp = r && r.object3D && r.object3D.position;
+          return (pp && window.JungleCave && window.JungleCave.at(pp.x, pp.z)) ? '#3f7a33' : '#d9a441';
+        };
+        this._itWatch = setInterval(() => {
+          if (!window.JungleLionMe) { this._itc = null; return; }
+          const c = window.JungleItColor();
+          if (c !== this._itc) { this._itc = c; window.dispatchEvent(new CustomEvent('jvr-profile')); }
+        }, 400);
       },
 
       /* ---- extra Crystal Cavern detail: stalactites, stalagmites, glow mushrooms ---- */
@@ -1774,7 +1797,7 @@
           const r = this.ropes[i]; if (r.held) continue;
           const v = r.vel, A = r.A, tip = r.tip;
           v.x += Math.sin(this.t * 0.6 + r.phase) * r.sway * dt; v.z += Math.cos(this.t * 0.45 + r.phase * 1.7) * r.sway * 0.7 * dt;   // slow breeze
-          v.y -= 9.8 * dt; v.multiplyScalar(Math.exp(-0.45 * dt));
+          v.y -= 9.8 * dt; v.multiplyScalar(Math.exp(-0.28 * dt));
           tip.addScaledVector(v, dt);
           n.copy(tip).sub(A); const L = n.length();
           if (L > r.len) { n.multiplyScalar(1 / L); tip.copy(A).addScaledVector(n, r.len); const vn = v.dot(n); if (vn > 0) v.addScaledVector(n, -vn); }
@@ -1800,13 +1823,13 @@
 
     AFRAME.registerComponent('gorilla-move', {
       schema: {
-        pushStrength: { default: 1.25 },
+        pushStrength: { default: 1.45 },
         maxSpeed: { default: 10.5 },
         handReach: { default: 0.75 },
         jumpSpeed: { default: 4.8 },
         // Desktop walking
-        walkSpeed: { default: 3.4 },
-        sprintSpeed: { default: 5.6 },
+        walkSpeed: { default: 4.2 },
+        sprintSpeed: { default: 7 },
         walkJump: { default: 4.6 },
         flySpeed: { default: 7 }       // admin fly (metres per second)
       },
@@ -1983,6 +2006,7 @@
         if (!hit) return false;
         this.rope.on = true; this.rope.r = hit.rope; this.rope.s = Math.max(0.5, Math.min(hit.rope.len, hit.s));
         this.rope.handEl = handEl || null; this.rope.hand = handEl ? (handEl === this.leftHand ? 'left' : 'right') : null;
+        this.rope.prevY = handEl ? handEl.object3D.position.y : null;
         hit.rope.held = true; this.grounded = false;
         this.previousHands.left = this.previousHands.right = null;
         this.handState.left.planted = this.handState.right.planted = false;
@@ -1992,7 +2016,7 @@
       letGoRope: function (launch) {
         const rg = this.rope; if (!rg.on) return;
         rg.on = false; if (rg.r) rg.r.held = false; rg.r = null; rg.handEl = null; rg.hand = null;
-        if (launch) { this.velocity.x *= 1.12; this.velocity.z *= 1.12; this.velocity.y += 0.3; }
+        if (launch) { this.velocity.x *= 1.25; this.velocity.z *= 1.25; this.velocity.y += 0.4; }
         this.ropeCool = 0.5;
         this.previousHands.left = this.previousHands.right = null;
         this.handState.left.planted = this.handState.right.planted = false;
@@ -2008,18 +2032,37 @@
         if (!rg.handEl && this.jumpQueued) { this.jumpQueued = false; this.letGoRope(true); return; }
         this.jumpQueued = false;
         if (H.distanceTo(rope.A) > rope.len + 6) { this.letGoRope(false); return; }      // teleported away
-        // pump: lean into the swing with the left stick (VR) or WASD (desktop)
-        let fwd = 0, side = 0;
-        if (inVR) { const sk = this.sticks; fwd = Math.abs(sk.ly) > 0.15 ? -sk.ly : 0; side = Math.abs(sk.lx) > 0.15 ? sk.lx : 0; }
-        else { const k = this.keys; fwd = ((k.KeyW || k.ArrowUp) ? 1 : 0) - ((k.KeyS || k.ArrowDown) ? 1 : 0); side = ((k.KeyD || k.ArrowRight) ? 1 : 0) - ((k.KeyA || k.ArrowLeft) ? 1 : 0); }
+        // pump: lean into the swing with the left stick (VR) or the ARROW keys / A D (desktop)
+        let fwd = 0, side = 0, climbIn = 0;
+        if (inVR) {
+          const sk = this.sticks;
+          fwd = Math.abs(sk.ly) > 0.15 ? -sk.ly : 0; side = Math.abs(sk.lx) > 0.15 ? sk.lx : 0;
+          if (Math.abs(sk.ry) > 0.2) climbIn = -sk.ry * 2.6;                        // right stick up = climb up, down = slide down
+          // hand over hand: slide the holding hand up the rope, then pull it down to lift your body
+          if (rg.handEl) {
+            const ly = rg.handEl.object3D.position.y;
+            if (rg.prevY !== null && rg.prevY !== undefined) {
+              const dy = ly - rg.prevY;
+              if (dy > 0.004 && dy < 0.3) rg.s = Math.max(0.25, Math.min(rg.s, H.distanceTo(rope.A)));
+            }
+            rg.prevY = ly;
+          }
+        } else {
+          const k = this.keys;
+          fwd = ((k.ArrowUp) ? 1 : 0) - ((k.ArrowDown) ? 1 : 0); side = ((k.KeyD || k.ArrowRight) ? 1 : 0) - ((k.KeyA || k.ArrowLeft) ? 1 : 0);
+          climbIn = (((k.KeyW) ? 1 : 0) - ((k.KeyS) ? 1 : 0)) * (k.ShiftLeft || k.ShiftRight ? 4.2 : 2.6);   // W / S climb (Shift = faster)
+        }
+        if (climbIn) rg.s = Math.max(0.25, Math.min(rope.len, rg.s - climbIn * dt));    // all the way up to the ceiling
         if (fwd || side) {
           this.headEl.object3D.getWorldQuaternion(q); f.set(0, 0, -1).applyQuaternion(q); f.y = 0;
           if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize();
-          v.x += (f.x * fwd - f.z * side) * 6 * dt; v.z += (f.z * fwd + f.x * side) * 6 * dt;
+          v.x += (f.x * fwd - f.z * side) * 9 * dt; v.z += (f.z * fwd + f.x * side) * 9 * dt;
+          const vs = Math.hypot(v.x, v.z);                                            // pumping also adds energy along the swing
+          if (vs > 0.5) { v.x += v.x / vs * 5 * dt; v.z += v.z / vs * 5 * dt; }
         }
         v.y -= 9.8 * dt;
-        const dr = Math.exp(-0.1 * dt); v.multiplyScalar(dr);
-        const sp = v.length(); if (sp > this.data.maxSpeed) v.multiplyScalar(this.data.maxSpeed / sp);
+        const dr = Math.exp(-0.04 * dt); v.multiplyScalar(dr);
+        const sp = v.length(), vmax = Math.max(this.data.maxSpeed, 14); if (sp > vmax) v.multiplyScalar(vmax / sp);
         rig.position.addScaledVector(v, dt); H.addScaledVector(v, dt);
         // the rope is a hard limit: you can swing, you cannot stretch it
         n.copy(H).sub(rope.A); const L = n.length();
@@ -2037,7 +2080,7 @@
         // the rope hangs straight from its anchor to your hand
         n.copy(H).sub(rope.A); const L2 = n.length();
         if (L2 > 0.05) { n.multiplyScalar(1 / L2); rope.tip.copy(rope.A).addScaledVector(n, rope.len); }
-        rope.vel.copy(v).multiplyScalar(rope.len / Math.max(rg.s, 1));
+        rope.vel.copy(v).multiplyScalar(rope.len / Math.max(rg.s, 1)); { const tv = rope.vel.length(); if (tv > 12) rope.vel.multiplyScalar(12 / tv); }   // a rope you climbed high on does not whip around when you let go
         R.pose(rope);
       },
       ropeNear: function (inVR) {
@@ -2107,7 +2150,7 @@
       hudTick: function (dt, inVR) {
         const c = this.climb; let txt = '';
         if (c.on) txt = '🐒 CLIMBING · ' + Math.ceil(c.t) + 's LEFT' + (inVR ? ' · PULL HANDS DOWN · GRIP = SLIDE · A/B/X/Y = JUMP OFF' : ' · W/S CLIMB · SPACE = JUMP OFF');
-        else if (this.rope.on) txt = '🪢 SWINGING · ' + (inVR ? 'HOLD TRIGGER · LEFT STICK PUMPS · LET GO TO FLY' : 'W A S D PUMP · SPACE OR E = LET GO');
+        else if (this.rope.on) txt = '🪢 ON THE ROPE · ' + (inVR ? 'HOLD TRIGGER · PULL HAND DOWN OR RIGHT STICK UP = CLIMB · LEFT STICK SWINGS · LET GO TO FLY' : 'W/S CLIMB (SHIFT = FAST) · ARROWS OR A/D SWING · SPACE OR E = LET GO');
         else if (c.msgT > 0) { c.msgT -= dt; txt = c.msg; }
         else if (this.started && !this.flying && this.ropeCool <= 0 && this.ropeNear(inVR)) txt = inVR ? '🪢 SQUEEZE TRIGGER TO SWING' : '🪢 PRESS E TO GRAB THE ROPE';
         if (txt !== c.shown) {
@@ -2268,7 +2311,7 @@
         }
         st.delta = delta;
         // Light smoothing of hand speed = smoother, less jittery steps
-        st.vel.multiplyScalar(0.4).addScaledVector(delta, 0.6 / dt);
+        st.vel.multiplyScalar(0.28).addScaledVector(delta, 0.72 / dt);
 
         const floorY = this.floorHeightAt(worldNow.x, worldNow.z);
         const touchingGround = worldNow.y <= floorY + (st.planted ? 0.26 : 0.14);   // real contact, with hysteresis so it does not flicker
@@ -2312,7 +2355,7 @@
         const top = (sprint ? d.sprintSpeed : d.walkSpeed) * (inWater ? 0.65 : 1);
         const tx = wx * top, tz = wz * top;
         // Fast ramp up and a very quick stop: a walk, not a slide.
-        const accel = len > 0.01 ? (this.grounded ? 32 : 7) : (this.grounded ? 48 : 0.5);
+        const accel = len > 0.01 ? (this.grounded ? 42 : 8) : (this.grounded ? 34 : 0.5);
         const dx = tx - this.velocity.x, dz = tz - this.velocity.z;
         const dl = Math.hypot(dx, dz), stepV = accel * dt;
         if (dl <= stepV) { this.velocity.x = tx; this.velocity.z = tz; }
@@ -2364,9 +2407,14 @@
           if (count > 0) {
             pushing = true;
             if (count === 2) target.multiplyScalar(0.65);
-            const kk = 1 - Math.exp(-24 * dt);
+            // Quick little steps keep your speed: a shorter / weaker stroke in the same direction will not
+            // slow you down, only a stroke that is faster (or a different direction) changes your speed.
+            let kk = 1 - Math.exp(-30 * dt);
+            const tl = Math.hypot(target.x, target.z), vl = Math.hypot(this.velocity.x, this.velocity.z);
+            if (vl > 0.5 && tl < vl && (target.x * this.velocity.x + target.z * this.velocity.z) > 0.55 * tl * vl) kk *= 0.18;
             this.velocity.x += (target.x - this.velocity.x) * kk;
             this.velocity.z += (target.z - this.velocity.z) * kk;
+            this.pushT = 0;
             if (target.y > this.velocity.y) this.velocity.y += (Math.min(target.y, 6.5) - this.velocity.y) * kk;
           }
 
@@ -2424,7 +2472,9 @@
         if (inVR) {
           if (this.grounded) {
             if (!pushing) {
-              const fr = Math.exp(-12 * dt);
+              // glide through the gap between two quick steps, then stop firmly
+              this.pushT = (this.pushT === undefined ? 9 : this.pushT) + dt;
+              const fr = Math.exp(-(this.pushT < 0.24 ? 2.2 : 11) * dt);
               this.velocity.x *= fr; this.velocity.z *= fr;
               if (Math.hypot(this.velocity.x, this.velocity.z) < 0.05) { this.velocity.x = 0; this.velocity.z = 0; }
             }
@@ -2439,7 +2489,7 @@
         const hSpeed = moved / dt;
         const audio = window.JungleAudio;
         if (this.grounded && hSpeed > 0.35) {
-          const stepLen = inVR ? 1.15 : (this.sprinting ? 1.25 : 0.85);
+          const stepLen = inVR ? 0.8 : (this.sprinting ? 0.95 : 0.62);
           const before = Math.floor(this.phase);
           this.phase += moved / stepLen;
           if (Math.floor(this.phase) > before && audio) {
@@ -3318,7 +3368,7 @@
         this.tongueMat = new T.MeshLambertMaterial({ color: '#e0687e' });
         this.toothMat = new T.MeshLambertMaterial({ color: '#fff6e4' });
         this.darkMat = S('#3a2119', .5);
-        this.maneMat = S('#9b5a1c', .85);
+        this.maneMat = S('#7a4413', .85); this.inCave = false;
 
         const add = (geo, mat, pos, scale, parent) => {
           const m = new T.Mesh(geo, mat); m.position.set(pos[0], pos[1], pos[2]); if (scale) m.scale.set(scale[0], scale[1], scale[2]); (parent || root).add(m); return m;
@@ -3326,8 +3376,9 @@
         const sphere = (r, mat, pos, scale, parent, w, h) => add(new T.SphereGeometry(r, w || 20, h || 14), mat, pos, scale, parent);
 
         /* ---- torso (everything hangs from here so it can lean and bob) ---- */
-        const OY = this.OY = .5;   // no legs: the body hangs low so the long arms reach the ground
-        const torso = this.torso = new T.Group(); torso.position.set(0, OY, 0); root.add(torso);
+        const TALL = this.TALL = 1.28;                // taller skins
+        const OY = this.OY = .594 * TALL / 1.2;       // no legs: the body hangs low so the long arms still reach the ground
+        const torso = this.torso = new T.Group(); torso.position.set(0, OY, 0); torso.scale.setScalar(TALL); root.add(torso);
         // Capsule body: straight tube + rounded bottom
         add(new T.CylinderGeometry(.19, .19, .6, 28), this.fur, [0, .48, 0], null, torso);
         add(new T.SphereGeometry(.19, 28, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), this.fur, [0, .18, 0], null, torso);
@@ -3393,6 +3444,20 @@
         });
         crocBody.visible = false;
         this.tailSpikes = [];
+
+        // Lion extras (the tag "it" player everywhere except the Crystal Cavern): shaggy mane, pale muzzle, nose, tail tuft
+        const mg = this.maneG = new T.Group(); head.add(mg);
+        const maneDark = S('#5a300c', .9);
+        for (let i = 0; i < 16; i++) {                                                       // ring of mane tufts around the face
+          const a = i / 16 * Math.PI * 2;
+          sphere(.13 + (i % 2) * .02, i % 2 ? this.maneMat : maneDark, [Math.cos(a) * .31, Math.sin(a) * .31 - .02, .03], [1, 1, .85], mg, 12, 8);
+        }
+        for (let i = 0; i < 10; i++) { const a = i / 10 * Math.PI * 2 + .3; sphere(.15, this.maneMat, [Math.cos(a) * .2, Math.sin(a) * .2 - .02, .15], null, mg, 12, 8); }
+        sphere(.28, this.maneMat, [0, -.02, .16], [1.05, 1.05, .9], mg, 16, 10);              // back of the mane
+        sphere(.11, this.muzzleMat, [0, -.1, -.27], [1.25, .85, .85], mg, 16, 12);            // pale muzzle
+        sphere(.04, this.darkMat, [0, -.045, -.36], [1.4, .8, .9], mg, 10, 8);                // nose
+        [-1, 1].forEach(sd => [0, 1, 2].forEach(j => sphere(.008, this.darkMat, [sd * (.04 + j * .012), -.1 - j * .012, -.355], null, mg, 6, 4)));   // whisker dots
+        mg.visible = false;
 
         /* ---- arms: thin tubes with round hands ---- */
         this.arms = [];
@@ -3468,7 +3533,7 @@
         this.climbBlend += ((climbing ? 1 : 0) - this.climbBlend) * Math.min(1, 9 * d);
         this.airBlend += (((!climbing && Math.abs(vy) > 1.3) ? 1 : 0) - this.airBlend) * Math.min(1, 12 * d);
         const cb = this.climbBlend, ab = this.airBlend;
-        this.phase += (Math.min(hs, 6) * 3.7 + (climbing ? Math.min(Math.abs(vy), 3) * 6 : 0)) * d;
+        this.phase += (Math.min(hs, 7) * 4.6 + (climbing ? Math.min(Math.abs(vy), 3) * 6 : 0)) * d;
         const walk = Math.max(0, Math.min(1, this.speedS / 2.5)) * (1 - ab) * (1 - cb);
 
         /* ---- how loudly is this player talking? ---- */
@@ -3481,6 +3546,7 @@
         if (this.data.demo) { const m = clk % 9; level = m < 4.5 ? Math.max(0, .45 + .55 * Math.sin(clk * 13) * Math.sin(clk * 5.3 + 1)) : 0; }
         this.talk += (level - this.talk) * Math.min(1, (level > this.talk ? 30 : 10) * d);
         const L = this.talk, lion = !!this.data.lion;
+        { const cv = !!(window.JungleCave && window.JungleCave.at(p.x, p.z)); if (cv !== this.inCave) { this.inCave = cv; if (lion) this.applyLook(); } }   // lion outside, crocodile in the cave
 
         /* ---- eyes: bulge out when talking, blink otherwise ---- */
         let blinkY = 1;
@@ -3552,7 +3618,7 @@
       // slot 'hat' rides on the head, 'scarf' on the neck. y is a height in torso space, s a size multiplier.
       setCosmetic: function (slot, id, y, s) {
         const cur = this.cos[slot];
-        if (cur && cur.id === id) return;
+        if (cur && cur.id === id) { cur.obj.position.y = (slot === 'hat') ? y - 1.06 : y; return; }
         if (cur && cur.obj.parent) cur.obj.parent.remove(cur.obj);
         this.cos[slot] = null;
         if (!id || !window.makeCosmetic) return;
@@ -3565,21 +3631,24 @@
       },
       applyLook: function () {
         if (!this.fur) return;
-        const T = AFRAME.THREE, lion = !!this.data.lion, W = new T.Color('#ffffff');
-        const col = new T.Color(lion ? '#3f7a33' : this.data.color);
+        const T = AFRAME.THREE, W = new T.Color('#ffffff');
+        // the "it" player is a LION in the jungle (and everywhere but the cave) and a CROCODILE inside the Crystal Cavern
+        const it = !!this.data.lion, croc = it && this.inCave, lion = it && !this.inCave;
+        const col = new T.Color(croc ? '#3f7a33' : (lion ? '#d9a441' : this.data.color));
         this.fur.color.copy(col);
-        this.chestMat.color.copy(lion ? new T.Color('#d9d68b') : col.clone().lerp(W, .82));
-        this.earIn.color.copy(lion ? new T.Color('#f0b9a0') : col.clone().lerp(W, .8));
-        this.lionGroup.visible = lion; this.tailTuft.visible = false; this.crocBody.visible = lion;
-        this.eyeWhite.color.set(lion ? '#cfc66a' : '#ece9e4');
-        this.tailSpikes.forEach(sp => { sp.visible = lion; });
+        this.chestMat.color.copy(croc ? new T.Color('#d9d68b') : (lion ? new T.Color('#f4dfae') : col.clone().lerp(W, .82)));
+        this.earIn.color.copy(it ? new T.Color('#f0b9a0') : col.clone().lerp(W, .8));
+        this.lionGroup.visible = croc; this.maneG.visible = lion; this.crocBody.visible = croc; this.tailTuft.visible = lion;   // lionGroup = the crocodile head parts
+        this.eyeWhite.color.set(croc ? '#cfc66a' : (lion ? '#e8cf6a' : '#ece9e4'));
+        this.tailSpikes.forEach(sp => { sp.visible = croc; });
         this.ears.forEach(e => {
-          if (lion) { e.piv.position.set(e.side * .16, .25, -.07); e.piv.scale.setScalar(.001); }   // crocodiles have no flappy ears
+          if (croc) { e.piv.position.set(e.side * .16, .25, -.07); e.piv.scale.setScalar(.001); }      // crocodiles have no flappy ears
+          else if (lion) { e.piv.position.set(e.side * .17, .27, -.05); e.piv.scale.setScalar(.6); }   // small round lion ears peeking out of the mane
           else { e.piv.position.set(e.side * .19, .03, .02); e.piv.scale.setScalar(1); }
         });
-        this.mR = lion ? .62 : .3; this.mPhi = lion ? .19 : .449;                                  // crocodile mouth sits on the long snout
+        this.mR = croc ? .62 : (lion ? .385 : .3); this.mPhi = croc ? .19 : (lion ? .26 : .449);       // mouth sits on the snout / muzzle
         this.mouthG.position.z = -this.mR - .004;
-        this.setCosmetic('hat', this.data.hat, 1.12, 1.1);
+        this.setCosmetic('hat', this.data.hat, 1.12 + (lion ? .12 : 0), 1.1);
         this.setCosmetic('scarf', this.data.scarf, .76, .9);
         this.setCosmetic('badge', this.data.badge, .5, 1);
       },
@@ -3652,7 +3721,7 @@
         entity.setAttribute('position', '0 0 0');
         entity.setAttribute('remote-monkey', '');
         const tag = document.createElement('a-entity');
-        tag.setAttribute('position', '0 2.35 0'); tag.setAttribute('jvr-billboard', '');
+        tag.setAttribute('position', '0 2.85 0'); tag.setAttribute('jvr-billboard', '');
         const c = document.createElement('canvas'); c.width = 512; c.height = 128;
         entity._tagCanvas = c; entity._tagTex = new T.CanvasTexture(c);
         if (T.SRGBColorSpace) entity._tagTex.colorSpace = T.SRGBColorSpace;
