@@ -2246,7 +2246,8 @@
         if (withTrees) {
           const trees = wc.treeObstacles || [];
           for (let i = 0; i < trees.length; i++) {
-            const tr = trees[i], dx = p.x - tr.x, dz = p.z - tr.z, md = tr.r + r;
+            const tr = trees[i]; if (tr.bodyOnly) continue;      // stalls and bins block your body, but your hands can reach over them
+            const dx = p.x - tr.x, dz = p.z - tr.z, md = tr.r + r;
             if (dx > md || dx < -md || dz > md || dz < -md) continue;
             const d2 = dx * dx + dz * dz;
             if (d2 < md * md && d2 > 0.0001) { const d = Math.sqrt(d2); p.x = tr.x + dx / d * md; p.z = tr.z + dz / d * md; moved = true; }
@@ -3356,6 +3357,14 @@
         this.lookX = 0; this.lookY = 0; this.nextLook = 1;
         this.shells = [];
         this.mR = .3; this.mPhi = .449;
+        // synced arms: where the real player's hands are (avatar space), smoothed, plus scratch vectors for the arm IK
+        this.handT = [new T.Vector3(), new T.Vector3()]; this.handS = [new T.Vector3(), new T.Vector3()];
+        this.hasHands = false; this.handAge = 99; this.ikW = 0; this.handsInit = false;
+        this.tInv = new T.Matrix4(); this.ikM = new T.Matrix4();
+        this.kT = new T.Vector3(); this.kS = new T.Vector3(); this.kU = new T.Vector3(); this.kP = new T.Vector3();
+        this.kE = new T.Vector3(); this.kUp = new T.Vector3(); this.kFo = new T.Vector3(); this.kBe = new T.Vector3();
+        this.kX = new T.Vector3(); this.kY = new T.Vector3(); this.kZ = new T.Vector3();
+        this.kQP = new T.Quaternion(); this.kQE = new T.Quaternion();
 
         const S = (c, rough) => new T.MeshStandardMaterial({ color: c, roughness: rough, metalness: 0 });
         this.fur = S(this.data.color, .62);
@@ -3376,7 +3385,7 @@
         const sphere = (r, mat, pos, scale, parent, w, h) => add(new T.SphereGeometry(r, w || 20, h || 14), mat, pos, scale, parent);
 
         /* ---- torso (everything hangs from here so it can lean and bob) ---- */
-        const TALL = this.TALL = 1.28;                // taller skins
+        const TALL = this.TALL = 0.8;                 // other players see a monkey about as tall as your own in-game eye height (~1.15 m)
         const OY = this.OY = .594 * TALL / 1.2;       // no legs: the body hangs low so the long arms still reach the ground
         const torso = this.torso = new T.Group(); torso.position.set(0, OY, 0); torso.scale.setScalar(TALL); root.add(torso);
         // Capsule body: straight tube + rounded bottom
@@ -3499,6 +3508,14 @@
           this.audioSource = source; this.audioAnalyser = analyser; this.audioData = new Uint8Array(analyser.frequencyBinCount);
         } catch (e) { console.warn('Remote mouth animation unavailable', e); }
       },
+      // Hand positions of the real player, 6 numbers (left xyz, right xyz) in the avatar's own space, or null when
+      // they have no tracked hands (desktop). When present the arms reach to them instead of the walking animation.
+      setHands: function (a) {
+        if (!a || a.length !== 6) { this.hasHands = false; return; }
+        this.handT[0].set(a[0], a[1], a[2]); this.handT[1].set(a[3], a[4], a[5]);
+        if (!this.handsInit) { this.handS[0].copy(this.handT[0]); this.handS[1].copy(this.handT[1]); this.handsInit = true; }
+        this.hasHands = true; this.handAge = 0;
+      },
       // Called by the network code for every position packet. The avatar glides to it.
       setTarget: function (x, y, z, r, climb) {
         const o = this.el.object3D;
@@ -3608,8 +3625,42 @@
           ax = ax * (1 - ab) + (2.5 + Math.sin(clk * 14 + a.side) * .3) * ab; az = az * (1 - ab) + a.side * .5 * ab; el *= (1 - ab);
           const cph = this.phase + (a.side > 0 ? 0 : Math.PI);
           ax = ax * (1 - cb) + (2.7 + Math.sin(cph) * .45) * cb; az = az * (1 - cb) + a.side * .12 * cb; el = el * (1 - cb) + (.3 + Math.max(0, Math.cos(cph)) * .5) * cb;
-          a.pivot.rotation.x = ax; a.pivot.rotation.z = az; a.elbow.rotation.x = el;
+          a.pivot.rotation.set(ax, 0, az); a.elbow.rotation.set(el, 0, 0);       // (full set: the IK below may have left y/z twist behind)
         });
+        /* ---- arms follow the real player's hands (two-bone IK: shoulder -> elbow -> hand) ---- */
+        this.handAge += d;
+        const wantIK = this.hasHands && this.handAge < .7;
+        this.ikW += ((wantIK ? 1 : 0) - this.ikW) * Math.min(1, (wantIK ? 10 : 5) * d);
+        if (this.ikW > .01) {
+          const A = .56, B = .52, kk = 1 - Math.exp(-20 * d);
+          this.torso.updateMatrix(); this.tInv.copy(this.torso.matrix).invert();
+          this.arms.forEach((a, i) => {
+            this.handS[i].lerp(this.handT[i], kk);
+            const Tt = this.kT.copy(this.handS[i]).applyMatrix4(this.tInv);        // hand, in torso space
+            const S = this.kS.set(a.side * .235, .66, 0);                           // shoulder
+            const U = this.kU.copy(Tt).sub(S); let D = U.length();
+            if (D < .06) { U.set(0, -1, 0); D = .06; } else U.multiplyScalar(1 / D);
+            const maxR = A + B - .003; if (D > maxR) D = maxR;                      // the avatar's arm is shorter than a long VR arm: point the right way
+            const along = (A * A - B * B + D * D) / (2 * D), h = Math.sqrt(Math.max(0, A * A - along * along));
+            this.kP.set(a.side * .5, -.5, .55);                                     // elbows go down, out and back
+            this.kP.addScaledVector(U, -this.kP.dot(U));
+            if (this.kP.lengthSq() < 1e-5) this.kP.set(a.side, 0, 0);
+            this.kP.normalize();
+            this.kE.copy(S).addScaledVector(U, along).addScaledVector(this.kP, h);  // elbow
+            const Up = this.kUp.copy(this.kE).sub(S).normalize();
+            const handP = this.kFo.copy(S).addScaledVector(U, D).sub(this.kE).normalize();   // elbow -> hand
+            const dot = Math.max(-1, Math.min(1, Up.dot(handP)));
+            const Be = this.kBe.copy(handP).addScaledVector(Up, -dot);
+            if (Be.lengthSq() < 1e-6) Be.copy(this.kP); else Be.normalize();
+            const e = Math.acos(dot);
+            // pivot local axes: -Y = upper arm, -Z = the way the forearm bends
+            this.kY.copy(Up).negate(); this.kZ.copy(Be).negate(); this.kX.crossVectors(this.kY, this.kZ);
+            this.ikM.makeBasis(this.kX, this.kY, this.kZ); this.kQP.setFromRotationMatrix(this.ikM);
+            this.kQE.setFromAxisAngle(this.kXa || (this.kXa = new T.Vector3(1, 0, 0)), e);
+            a.pivot.quaternion.slerp(this.kQP, this.ikW);
+            a.elbow.quaternion.slerp(this.kQE, this.ikW);
+          });
+        }
         for (let i = 0; i < this.tailSegs.length; i++) {
           this.tailSegs[i].rotation.x = -(.16 + cb * .12) + Math.sin(clk * 1.6 - i * .5) * .1 * (1 + this.speedS * .4);
           this.tailSegs[i].rotation.y = Math.sin(clk * 1.1 - i * .55) * .1 * (1 + walk);
@@ -3654,6 +3705,25 @@
       },
       update: function () { if (this.fur) this.applyLook(); }
     });
+
+    // Where my real (tracked) hands are, in my avatar's space (feet = origin, facing = yaw). Only in VR; null otherwise.
+    window.JungleHandsPacket = (function () {
+      let T = null, rp, v, up;
+      return function (yaw) {
+        const sc = document.querySelector('a-scene'); if (!sc || !sc.is || !sc.is('vr-mode')) return null;
+        const rig = document.getElementById('rig'), L = document.getElementById('leftHand'), R = document.getElementById('rightHand');
+        if (!rig || !L || !R || !L.object3D || !R.object3D) return null;
+        if (L.object3D.position.lengthSq() === 0 || R.object3D.position.lengthSq() === 0) return null;   // controller not tracked yet
+        if (!T) { T = AFRAME.THREE; rp = new T.Vector3(); v = new T.Vector3(); up = new T.Vector3(0, 1, 0); }
+        rig.object3D.getWorldPosition(rp);
+        const out = [];
+        [L, R].forEach(el => {
+          el.object3D.getWorldPosition(v); v.sub(rp).applyAxisAngle(up, -yaw);
+          out.push(Math.round(v.x * 100) / 100, Math.round(v.y * 100) / 100, Math.round(v.z * 100) / 100);
+        });
+        return out;
+      };
+    })();
 
     /* ------------------------------------------------------------------
        Lightweight peer-to-peer rooms. PeerJS provides signaling; movement is
@@ -3721,7 +3791,7 @@
         entity.setAttribute('position', '0 0 0');
         entity.setAttribute('remote-monkey', '');
         const tag = document.createElement('a-entity');
-        tag.setAttribute('position', '0 2.85 0'); tag.setAttribute('jvr-billboard', '');
+        tag.setAttribute('position', '0 1.95 0'); tag.setAttribute('jvr-billboard', '');
         const c = document.createElement('canvas'); c.width = 512; c.height = 128;
         entity._tagCanvas = c; entity._tagTex = new T.CanvasTexture(c);
         if (T.SRGBColorSpace) entity._tagTex.colorSpace = T.SRGBColorSpace;
@@ -4138,16 +4208,18 @@
           const hat = cosFor('hat', data.h), scarf = cosFor('scarf', data.s), badge = cosFor('badge', data.b);
           positions.set(pid, data.p.slice());
           const cl = (Array.isArray(data.cl) && data.cl.length === 2 && data.cl.every(v => Number.isFinite(v) && Math.abs(v) < 5000)) ? [data.cl[0], data.cl[1]] : null;
+          const ha = (Array.isArray(data.a) && data.a.length === 6 && data.a.every(v => Number.isFinite(v) && Math.abs(v) < 10)) ? data.a.slice() : null;
           const avatar = makeRemote(pid);
           avatar._pbMask = state.mode === 'PAINT' ? (PB.bal[pid] | 0) : 0;
           const mk = avatar.components && avatar.components['remote-monkey'];
+          if (mk && mk.setHands) mk.setHands(ha);
           if (mk && mk.setTarget) mk.setTarget(data.p[0], data.p[1], data.p[2], Number(data.r) || 0, cl);
           else { avatar.object3D.position.set(data.p[0], data.p[1], data.p[2]); avatar.object3D.rotation.y = Number(data.r) || 0; }
           if (name && avatar._name !== name) { avatar._name = name; drawTag(avatar, name); }
           else if (!avatar._name) { avatar._name = 'PLAYER'; drawTag(avatar, 'PLAYER'); }
           applyLook(avatar, { color: hex || undefined, hat: hat, scarf: scarf, badge: badge, lion: state.mode === 'TAG' && pid === lionId });
           if (state.hosting) {          // the host passes everyone's movement on to the other players
-            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf, b: badge, cl: cl || 0 };
+            const out = { type: 'pos', id: conn.peer, p: data.p.slice(), r: Number(data.r) || 0, n: name, c: hex, h: hat, s: scarf, b: badge, cl: cl || 0, a: ha || 0 };
             connections.forEach(c => { if (c !== conn && c.open) { try { c.send(out); } catch (e) {} } });
           }
         });
@@ -4167,10 +4239,10 @@
         syncTimer = setInterval(() => {
           if (!rig || !connections.length) return;
           const p = rig.object3D.position, r = bodyYaw(), P = window.JungleProfile;
-          const cj = window.JungleClimbing, packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf, b: P.equipped.badge, cl: cj ? [Math.round(cj.x * 100) / 100, Math.round(cj.z * 100) / 100] : 0 };
+          const cj = window.JungleClimbing, packet = { type: 'pos', p: [p.x, p.y, p.z], r, n: P.name, c: P.hex, h: P.equipped.hat, s: P.equipped.scarf, b: P.equipped.badge, cl: cj ? [Math.round(cj.x * 100) / 100, Math.round(cj.z * 100) / 100] : 0, a: (window.JungleHandsPacket && window.JungleHandsPacket(r)) || 0 };
           if (state.hosting && peer) positions.set(peer.id, packet.p);
           connections.slice().forEach(c => { if (c.open) { try { c.send(packet); } catch (e) {} } });
-        }, 100);
+        }, 60);
       }
 
       /* ---- rooms ---- */
@@ -4270,9 +4342,9 @@
        Desktop preview: click (or press F) to shoot where you are looking.
     ------------------------------------------------------------------ */
     (function () {
-      const BAL = [[-0.34, 2.65, 0.04], [0.34, 2.65, -0.04], [0, 2.95, 0.0]];   // balloon centres, in the avatar's own space (feet = 0)
+      const BAL = [[-0.34, 2.2, 0.04], [0.34, 2.2, -0.04], [0, 2.5, 0.0]];   // balloon centres, in the avatar's own space (feet = 0)
       const BAL_COL = [0xff4d6d, 0x3b9cff, 0xffd23f];
-      const ANCHOR_Y = 1.86;                                                    // top of the head: where the strings tie on
+      const ANCHOR_Y = 1.5;                                                     // top of the head: where the strings tie on
       const HIT_R = 0.42;                                                       // how close a paintball must pass to pop a balloon
 
       AFRAME.registerComponent('pb-balloons', {
@@ -4295,6 +4367,11 @@
         },
         tick: function (time) {
           const p = this.el.parentNode, m = (p && p._pbMask) | 0;
+          if (p) {                                              // name tag rides above the balloons while they are up
+            if (!this.tagEl) this.tagEl = p.querySelector('[jvr-billboard]');
+            const ty = m ? 2.95 : 1.95;
+            if (this.tagEl && this.tagEl.object3D && this.tagEl.object3D.position.y !== ty) this.tagEl.object3D.position.y = ty;
+          }
           for (let k = 0; k < this.items.length; k++) {
             const it = this.items[k], on = !!(m & (1 << it.i));
             if (it.g.visible !== on) { it.g.visible = on; it.str.visible = on; }
@@ -5525,6 +5602,7 @@
         }
         const cj = window.JungleClimbing;
         mk.setTarget(rp.x, rp.y, rp.z, yaw, cj ? [cj.x, cj.z] : null);
+        if (mk.setHands) mk.setHands(window.JungleHandsPacket ? window.JungleHandsPacket(yaw) : null);   // the mirror shows what your arms do
         this.proxyReady = true;
         // fur colour / hat / scarf / lion mane follow your profile
         const P = window.JungleProfile;
@@ -7317,7 +7395,7 @@ AFRAME.registerComponent('gt-elevator', {
       const obstacles = world && world['jungle-world'] ? world['jungle-world'].treeObstacles : null;
       if (obstacles) {
         [[-1.1, -0.5, 0.6], [0, -0.5, 0.6], [1.1, -0.5, 0.6], [-1.75, -0.7, 0.2], [1.75, -0.7, 0.2], [2.9, 0.5, 0.7]].forEach(function (o) {
-          const p = self.toWorld(o[0], 0, o[1]); obstacles.push({ x: p.x, z: p.z, r: o[2] });
+          const p = self.toWorld(o[0], 0, o[1]); obstacles.push({ x: p.x, z: p.z, r: o[2], bodyOnly: true });
         });
       }
 
@@ -7566,6 +7644,13 @@ AFRAME.registerComponent('gt-elevator', {
     },
 
     tick: function (time, dtMs) {
+      // the rig and hands may not have existed yet when this component started: look again until they do
+      if (!this.rigEl) this.rigEl = document.getElementById('rig');
+      if (!this.headEl) this.headEl = document.getElementById('head');
+      for (let h = 0; h < 2; h++) if (!this.hands[h]) {
+        const el = document.getElementById(h ? 'rightHand' : 'leftHand');
+        if (el) { this.hands[h] = el; el.addEventListener('gripdown', this.onGrip[h]); el.addEventListener('gripup', this.onRel[h]); }
+      }
       if (!this.built) { if (window.JungleMines && window.JungleMines.ready && this.rigEl) this.build(); return; }
       const T = AFRAME.THREE, M = window.JungleMines, rig = this.rigEl.object3D.position;
       if (!M.at(rig.x, rig.z)) { if (this.items.length || this.fx.length) this.clearGear(); return; }
@@ -7708,7 +7793,7 @@ AFRAME.registerComponent('gt-elevator', {
         this.v3.set(0, -0.02, -0.08); el.object3D.localToWorld(this.v3);        // fingertip-ish point
         this.panel.worldToLocal(this.v3);
         let hit = -1;
-        if (Math.abs(this.v3.z) < 0.07 && Math.abs(this.v3.x) < this.PW / 2 && Math.abs(this.v3.y) < this.PH / 2) {
+        if (Math.abs(this.v3.z) < 0.1 && Math.abs(this.v3.x) < this.PW / 2 && Math.abs(this.v3.y) < this.PH / 2) {
           const py = (0.5 - this.v3.y / this.PH) * this.PCH - 70, i = Math.floor(py / 96);
           if (i >= 0 && i < 3 && py - i * 96 < 82) hit = i;
         }
